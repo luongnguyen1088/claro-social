@@ -1,8 +1,17 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { CampaignRepository } from './campaign.repository';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+
+const CAMPAIGN_FIELDS = [
+  'name', 'notePrompt', 'postingTime', 'postingTimes', 'scheduleDays',
+  'channels', 'publishMode', 'isActive', 'recycleMedia', 'brandVoice',
+  'language', 'hashtags', 'ctaStyle', 'contentLength', 'forbiddenWords',
+  'platformRules', 'copywritingFramework',
+];
+const DEFAULT_TIMES = ['11:45', '19:45'];
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 
 @Injectable()
 export class CampaignService {
@@ -22,65 +31,132 @@ export class CampaignService {
     return this._campaignRepo.getCampaign(orgId, id);
   }
 
-  async createCampaign(orgId: string, body: any) {
-    const times = this.parseArray(body.postingTimes) || (body.postingTime ? [body.postingTime] : ['11:45', '19:45']);
-    const days = this.parseArray(body.scheduleDays) || [0, 1, 2, 3, 4, 5, 6];
-    const nextRun = this.calculateNextRun(times, days);
-
+  async createCampaign(orgId: string, body: Record<string, unknown>) {
+    const data = this.sanitizeCampaign(body);
+    const times = this.getPostingTimes(data);
+    const days = this.getScheduleDays(data.scheduleDays);
     return this._campaignRepo.createCampaign(orgId, {
-      ...body,
-      postingTime: times[0] || '11:45',
+      ...data,
+      postingTime: times[0] ?? null,
       postingTimes: JSON.stringify(times),
       scheduleDays: JSON.stringify(days),
-      nextRunAt: nextRun,
-      isActive: body.isActive !== undefined ? body.isActive : true,
+      nextRunAt: this.calculateNextRun(times, days),
+      isActive: data.isActive ?? true,
     });
   }
 
-  async updateCampaign(orgId: string, id: string, body: any) {
-    const times = this.parseArray(body.postingTimes) || (body.postingTime ? [body.postingTime] : undefined);
-    const days = this.parseArray(body.scheduleDays);
-    const updateData: any = { ...body };
+  async updateCampaign(orgId: string, id: string, body: Record<string, unknown>) {
+    const data = this.sanitizeCampaign(body);
+    const timesChanged = 'postingTimes' in data || 'postingTime' in data;
+    const daysChanged = 'scheduleDays' in data;
 
-    if (times) {
-      updateData.postingTime = times[0];
-      updateData.postingTimes = JSON.stringify(times);
-    }
-    if (days) {
-      updateData.scheduleDays = JSON.stringify(days);
-    }
-    if (times && days) {
-      updateData.nextRunAt = this.calculateNextRun(times, days);
+    if (timesChanged || daysChanged || data.isActive === true) {
+      const campaign = await this.requireCampaign(orgId, id);
+      const times = this.getPostingTimes(timesChanged ? data : campaign);
+      const days = this.getScheduleDays(daysChanged ? data.scheduleDays : campaign.scheduleDays);
+
+      if (timesChanged) {
+        data.postingTime = times[0] ?? null;
+        data.postingTimes = JSON.stringify(times);
+      }
+      if (daysChanged) {
+        data.scheduleDays = JSON.stringify(days);
+      }
+      data.nextRunAt = this.calculateNextRun(times, days);
     }
 
-    return this._campaignRepo.updateCampaign(orgId, id, updateData);
+    const campaign = await this._campaignRepo.updateCampaign(orgId, id, data);
+    if (!campaign) {
+      throw new NotFoundException(`Campaign ${id} not found`);
+    }
+    return campaign;
   }
 
-  deleteCampaign(orgId: string, id: string) {
-    return this._campaignRepo.deleteCampaign(orgId, id);
+  async deleteCampaign(orgId: string, id: string) {
+    const campaign = await this._campaignRepo.deleteCampaign(orgId, id);
+    if (!campaign) {
+      throw new NotFoundException(`Campaign ${id} not found`);
+    }
+    return campaign;
   }
 
-  changeActive(orgId: string, id: string, isActive: boolean) {
-    return this._campaignRepo.changeActive(orgId, id, isActive);
+  async changeActive(orgId: string, id: string, isActive: boolean) {
+    const nextRunAt = isActive
+      ? this.nextRunForCampaign(await this.requireCampaign(orgId, id))
+      : undefined;
+    const campaign = await this._campaignRepo.changeActive(orgId, id, isActive, nextRunAt);
+    if (!campaign) {
+      throw new NotFoundException(`Campaign ${id} not found`);
+    }
+    return campaign;
   }
 
-  addMedia(campaignId: string, media: { name?: string; url: string; thumbnail?: string; type?: string }) {
+  async addMedia(orgId: string, campaignId: string, media: { name?: string; url: string; thumbnail?: string; type?: string }) {
+    await this.requireCampaign(orgId, campaignId);
     return this._campaignRepo.addMedia(campaignId, media);
   }
 
-  deleteMedia(campaignId: string, mediaId: string) {
+  async deleteMedia(orgId: string, campaignId: string, mediaId: string) {
+    await this.requireCampaign(orgId, campaignId);
     return this._campaignRepo.deleteMedia(campaignId, mediaId);
   }
 
-  calculateNextRun(timesArr: string[], daysArr: number[] = [0, 1, 2, 3, 4, 5, 6], fromDate = new Date()): Date {
-    for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+  private async requireCampaign(orgId: string, id: string) {
+    const campaign = await this._campaignRepo.getCampaign(orgId, id);
+    if (!campaign) {
+      throw new NotFoundException(`Campaign ${id} not found`);
+    }
+    return campaign;
+  }
+
+  private sanitizeCampaign(body: Record<string, unknown>): Record<string, unknown> {
+    const data = Object.fromEntries(
+      CAMPAIGN_FIELDS.filter((field) =>
+        Object.prototype.hasOwnProperty.call(body, field) && body[field] !== undefined
+      )
+        .map((field) => [field, body[field]])
+    );
+    for (const field of ['channels', 'platformRules']) {
+      const value = data[field];
+      if (Array.isArray(value)) {
+        data[field] = JSON.stringify(value);
+      } else if (value !== null && typeof value !== 'string') {
+        delete data[field];
+      }
+    }
+    return data;
+  }
+
+  private getPostingTimes(schedule: { postingTime?: unknown; postingTimes?: unknown } | Record<string, unknown>) {
+    const { postingTimes, postingTime } = schedule;
+    const times = this.parseArray(postingTimes)
+      ?? (typeof postingTimes === 'string' ? postingTimes.split(',') : null)
+      ?? (typeof postingTime === 'string' && postingTime ? [postingTime] : DEFAULT_TIMES);
+    return times.filter((time): time is string => typeof time === 'string').map((time) => time.trim());
+  }
+
+  private getScheduleDays(value: unknown) {
+    return (this.parseArray(value) ?? EVERY_DAY).filter(
+      (day): day is number => typeof day === 'number' && Number.isInteger(day) && day >= 0 && day <= 6
+    );
+  }
+
+  private nextRunForCampaign(campaign: { postingTime?: unknown; postingTimes?: unknown; scheduleDays?: unknown }) {
+    return this.calculateNextRun(this.getPostingTimes(campaign), this.getScheduleDays(campaign.scheduleDays));
+  }
+
+  calculateNextRun(timesArr: string[], daysArr: number[] = EVERY_DAY, fromDate = new Date()): Date {
+    const slots = [...new Set(timesArr.filter((time) =>
+      typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)
+    ))].sort();
+    for (let dayOffset = 0; dayOffset < 8; dayOffset++) {
       const candidateDate = new Date(fromDate.getTime() + dayOffset * 24 * 3600 * 1000);
       const vnCandidate = new Date(candidateDate.getTime() + 7 * 3600 * 1000);
       const dayOfWeek = vnCandidate.getUTCDay();
 
       if (!daysArr.includes(dayOfWeek)) continue;
 
-      for (const timeStr of timesArr) {
+      for (const timeStr of slots) {
         const [h, m] = timeStr.split(':').map(Number);
         const slotVn = new Date(
           Date.UTC(
@@ -161,11 +237,8 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     }
   }
 
-  async runCampaign(campaignId: string, orgId?: string) {
-    const campaign = await this._campaignRepo.getCampaign(orgId || '', campaignId);
-    if (!campaign) {
-      throw new Error(`Campaign ${campaignId} not found`);
-    }
+  async runCampaign(campaignId: string, orgId: string) {
+    const campaign = await this.requireCampaign(orgId, campaignId);
 
     let mediaList = await this._campaignRepo.getCampaignMedia(campaignId);
     if (mediaList.length === 0 && campaign.recycleMedia) {
@@ -179,10 +252,8 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     }
 
     const currentMedia = mediaList[0];
-    const generated = await this.generateCaptionWithAI(campaign, currentMedia);
-
     // Parse target channels (Integration IDs)
-    const channelIds: string[] = this.parseArray(campaign.channels) || [];
+    const channelIds = this.parseArray(campaign.channels) ?? [];
     const integrations = await this._integrationService.getIntegrationsList(campaign.organizationId);
     const targetIntegrations = channelIds.length > 0
       ? integrations.filter((i) => channelIds.includes(i.id))
@@ -193,6 +264,7 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       return { success: false, reason: 'NO_CHANNELS' };
     }
 
+    const generated = await this.generateCaptionWithAI(campaign, currentMedia);
     // Schedule or publish through Postiz PostsService
     const postDate = new Date().toISOString();
     const isApproval = campaign.publishMode === 'approval';
@@ -240,19 +312,20 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       content: generated.content,
       mediaUrl: currentMedia.url,
       platforms: JSON.stringify(targetIntegrations.map((i) => i.providerIdentifier)),
-      postizPostId: (createdPost as any)?.id || null,
+      postizPostId: Array.isArray(createdPost)
+        ? (createdPost[0]?.postId ?? (createdPost[0] as { id?: string } | undefined)?.id ?? null)
+        : ((createdPost as { id?: string } | null)?.id ?? null),
       publishedAt: isApproval ? null : new Date(),
     });
 
-    // Advance media item (delete from active queue)
-    await this._campaignRepo.deleteMedia(campaign.id, currentMedia.id);
+    if (campaign.recycleMedia) {
+      await this._campaignRepo.touchMedia(campaign.id, currentMedia.id);
+    } else {
+      await this._campaignRepo.deleteMedia(campaign.id, currentMedia.id);
+    }
 
-    // Calculate next run date
-    const times = this.parseArray(campaign.postingTimes) || [campaign.postingTime || '11:45'];
-    const days = this.parseArray(campaign.scheduleDays) || [0, 1, 2, 3, 4, 5, 6];
-    const nextRun = this.calculateNextRun(times, days);
-
-    await this._campaignRepo.unlockCampaign(campaign.id, nextRun, 0);
+    const nextRun = this.nextRunForCampaign(campaign);
+    await this._campaignRepo.unlockCampaign(campaign.id, nextRun, 0, true);
 
     return {
       success: true,
@@ -273,16 +346,22 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     const results: any[] = [];
 
     for (const campaign of dueCampaigns) {
+      if (!(await this._campaignRepo.tryLockCampaign(campaign.id, now))) {
+        continue;
+      }
       try {
-        await this._campaignRepo.lockCampaign(campaign.id);
         const res = await this.runCampaign(campaign.id, campaign.organizationId);
-        results.push({ campaign: campaign.name, status: 'SUCCESS', ...res });
+        if (!res.success) {
+          await this._campaignRepo.unlockCampaign(
+            campaign.id, this.nextRunForCampaign(campaign), campaign.failureCount ?? 0, false
+          );
+        }
+        results.push({ campaign: campaign.name, status: res.success ? 'SUCCESS' : 'SKIPPED', ...res });
       } catch (err: any) {
         this.logger.error(`Error executing campaign ${campaign.name}: ${err.message}`);
-        const nextTimes = this.parseArray(campaign.postingTimes) || ['11:45', '19:45'];
-        const nextDays = this.parseArray(campaign.scheduleDays) || [0, 1, 2, 3, 4, 5, 6];
-        const nextRun = this.calculateNextRun(nextTimes, nextDays);
-        await this._campaignRepo.unlockCampaign(campaign.id, nextRun, (campaign.failureCount || 0) + 1);
+        await this._campaignRepo.unlockCampaign(
+          campaign.id, this.nextRunForCampaign(campaign), (campaign.failureCount ?? 0) + 1, false
+        );
         results.push({ campaign: campaign.name, status: 'ERROR', error: err.message });
       }
     }
@@ -290,9 +369,9 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     return { time: currentTime, processed: results.length, results };
   }
 
-  private parseArray(val: any): any[] | null {
-    if (!val) return null;
+  private parseArray(val: unknown): unknown[] | null {
     if (Array.isArray(val)) return val;
+    if (typeof val !== 'string') return null;
     try {
       const parsed = JSON.parse(val);
       return Array.isArray(parsed) ? parsed : null;

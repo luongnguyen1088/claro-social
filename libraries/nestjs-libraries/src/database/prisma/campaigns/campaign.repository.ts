@@ -53,34 +53,28 @@ export class CampaignRepository {
   }
 
   async updateCampaign(orgId: string, id: string, data: any) {
+    const where = { id, organizationId: orgId };
+    if (!(await this._prisma.model.autoPostCampaign.findFirst({ where }))) {
+      return null;
+    }
     return (this._prisma.model as any).autoPostCampaign.update({
-      where: {
-        id,
-        organizationId: orgId,
-      },
+      where,
       data,
     });
   }
 
   async deleteCampaign(orgId: string, id: string) {
+    const where = { id, organizationId: orgId };
+    if (!(await this._prisma.model.autoPostCampaign.findFirst({ where }))) {
+      return null;
+    }
     return (this._prisma.model as any).autoPostCampaign.delete({
-      where: {
-        id,
-        organizationId: orgId,
-      },
+      where,
     });
   }
 
-  async changeActive(orgId: string, id: string, isActive: boolean) {
-    return (this._prisma.model as any).autoPostCampaign.update({
-      where: {
-        id,
-        organizationId: orgId,
-      },
-      data: {
-        isActive,
-      },
-    });
+  async changeActive(orgId: string, id: string, isActive: boolean, nextRunAt?: Date) {
+    return this.updateCampaign(orgId, id, { isActive, nextRunAt });
   }
 
   async getCampaignMedia(campaignId: string) {
@@ -88,19 +82,27 @@ export class CampaignRepository {
       where: {
         campaignId,
       },
-      orderBy: {
-        createdAt: 'asc',
+      orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+    });
+  }
+
+  async addMedia(campaignId: string, { name, url, thumbnail, type }: { name?: string; url: string; thumbnail?: string; type?: string }) {
+    return (this._prisma.model as any).autoPostCampaignMedia.create({
+      data: {
+        name,
+        url,
+        thumbnail,
+        type,
+        campaignId,
+        originalCampaignId: campaignId,
       },
     });
   }
 
-  async addMedia(campaignId: string, data: { name?: string; url: string; thumbnail?: string; type?: string }) {
-    return (this._prisma.model as any).autoPostCampaignMedia.create({
-      data: {
-        ...data,
-        campaignId,
-        originalCampaignId: campaignId,
-      },
+  async touchMedia(campaignId: string, mediaId: string) {
+    return (this._prisma.model as any).autoPostCampaignMedia.updateMany({
+      where: { id: mediaId, campaignId },
+      data: { updatedAt: new Date() },
     });
   }
 
@@ -165,20 +167,30 @@ export class CampaignRepository {
     });
   }
 
-  async lockCampaign(id: string) {
-    return (this._prisma.model as any).autoPostCampaign.update({
-      where: { id },
-      data: { lockedAt: new Date() },
+  async tryLockCampaign(id: string, now = new Date()): Promise<boolean> {
+    const tenMinutesAgo = new Date(now.getTime() - 10 * 60 * 1000);
+    const result = await this._prisma.model.autoPostCampaign.updateMany({
+      where: {
+        id,
+        OR: [{ lockedAt: null }, { lockedAt: { lt: tenMinutesAgo } }],
+      },
+      data: { lockedAt: now },
     });
+    return result.count > 0;
   }
 
-  async unlockCampaign(id: string, nextRunAt?: Date | null, failureCount = 0) {
+  async unlockCampaign(
+    id: string,
+    nextRunAt?: Date | null,
+    failureCount = 0,
+    updateLastPostedAt = true
+  ) {
     return (this._prisma.model as any).autoPostCampaign.update({
       where: { id },
       data: {
         lockedAt: null,
-        nextRunAt: nextRunAt || undefined,
-        lastPostedAt: new Date(),
+        nextRunAt,
+        lastPostedAt: updateLastPostedAt ? new Date() : undefined,
         failureCount,
       },
     });

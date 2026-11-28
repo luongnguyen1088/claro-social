@@ -13,6 +13,7 @@ import {
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { Organization } from '@prisma/client';
 import { ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { CampaignService } from '@gitroom/nestjs-libraries/database/prisma/campaigns/campaign.service';
 
 @ApiTags('Campaigns')
@@ -64,7 +65,7 @@ export class CampaignsController {
     @Param('id') id: string,
     @Body() body: { name?: string; url: string; thumbnail?: string; type?: string }
   ) {
-    return this._campaignService.addMedia(id, body);
+    return this._campaignService.addMedia(org.id, id, body);
   }
 
   @Delete('/:id/media/:mediaId')
@@ -73,15 +74,22 @@ export class CampaignsController {
     @Param('id') id: string,
     @Param('mediaId') mediaId: string
   ) {
-    return this._campaignService.deleteMedia(id, mediaId);
+    return this._campaignService.deleteMedia(org.id, id, mediaId);
   }
 
   @Post('/:id/trigger')
   async triggerCampaign(@GetOrgFromRequest() org: Organization, @Param('id') id: string) {
     return this._campaignService.runCampaign(id, org.id);
   }
+}
 
-  @Get('/cron/tick')
+@ApiTags('Campaigns')
+@SkipThrottle()
+@Controller('/campaigns/cron')
+export class CampaignsCronController {
+  constructor(private _campaignService: CampaignService) {}
+
+  @Get('/tick')
   async tickCron(
     @Headers('x-cron-secret') headerSecret: string,
     @Query('secret') querySecret: string

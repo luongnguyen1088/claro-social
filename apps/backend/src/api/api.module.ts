@@ -1,4 +1,5 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AuthController } from '@gitroom/backend/api/routes/auth.controller';
 import { AuthService } from '@gitroom/backend/services/auth/auth.service';
 import { UsersController } from '@gitroom/backend/api/routes/users.controller';
@@ -35,7 +36,11 @@ import { ShortLinkService } from '@gitroom/nestjs-libraries/short-linking/short.
 import { WebhookController } from '@gitroom/backend/api/routes/webhooks.controller';
 import { SignatureController } from '@gitroom/backend/api/routes/signature.controller';
 import { AutopostController } from '@gitroom/backend/api/routes/autopost.controller';
-import { CampaignsController } from '@gitroom/backend/api/routes/campaigns.controller';
+import {
+  CampaignsController,
+  CampaignsCronController,
+} from '@gitroom/backend/api/routes/campaigns.controller';
+import { CampaignsSchedulerService } from '@gitroom/backend/services/campaigns/campaigns.scheduler';
 import { SetsController } from '@gitroom/backend/api/routes/sets.controller';
 import { ThirdPartyController } from '@gitroom/backend/api/routes/third-party.controller';
 import { MonitorController } from '@gitroom/backend/api/routes/monitor.controller';
@@ -82,7 +87,7 @@ const authenticatedController = [
   AdminController,
 ];
 @Module({
-  imports: [UploadModule],
+  imports: [UploadModule, ScheduleModule.forRoot()],
   controllers: process.env.MCP_ONLY
     ? [
         RootController,
@@ -102,6 +107,7 @@ const authenticatedController = [
         OAuthController,
         MediaWidgetController,
         ClippingWidgetController,
+        CampaignsCronController,
         ...authenticatedController,
       ],
   providers: [
@@ -127,6 +133,7 @@ const authenticatedController = [
     FarcasterProvider,
     WalletProvider,
     OauthProvider,
+    CampaignsSchedulerService,
   ],
   get exports() {
     return [...this.imports, ...this.providers];

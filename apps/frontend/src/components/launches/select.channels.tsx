@@ -1,15 +1,12 @@
 'use client';
 
-import React, { FC, useCallback, useMemo, useState } from 'react';
+import React, { FC, useCallback, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { uniqBy } from 'lodash';
 import { useClickOutside } from '@mantine/hooks';
 import { useCalendar } from '@gitroom/frontend/components/launches/calendar.context';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
-import { Checkbox } from '@gitroom/react/form/checkbox';
 import { FilterIcon } from '@gitroom/frontend/components/ui/icons';
-import { Check } from '@gitroom/frontend/components/launches/tags.component';
-import { IntegrationListRow } from '@gitroom/frontend/components/new-launch/picks.socials.component';
 
 export const SelectChannels: FC<{
   list?: boolean;
@@ -19,6 +16,7 @@ export const SelectChannels: FC<{
   const t = useT();
   const [pos, setPos] = useState<any>({});
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const ref = useClickOutside(() => {
     if (open) {
       setOpen(false);
@@ -26,8 +24,7 @@ export const SelectChannels: FC<{
   });
 
   const channels = useMemo(
-    () =>
-      integrations.filter((i) => !customer || i.customer?.id === customer),
+    () => integrations.filter((i) => !customer || i.customer?.id === customer),
     [integrations, customer]
   );
 
@@ -63,82 +60,90 @@ export const SelectChannels: FC<{
     return null;
   }
 
-  if (list) {
-    // the customers are listed above the channels when there are any
-    const hasCustomers =
-      uniqBy(integrations, (i) => i?.customer?.id).length > 1;
-    return (
-      <div className="flex flex-col gap-[4px]">
-        {hasCustomers && (
-          <div className="text-[14px] font-[600] text-textItemBlur">
-            {t('channels', 'Channels')}
-          </div>
-        )}
-        <div
-          onClick={toggleAll}
-          className="flex items-center gap-[12px] py-[8px] cursor-pointer select-none"
-        >
-          <div className="flex-1 text-[14px] font-[600]">
-            {t('select_all', 'Select all')}
-          </div>
-          <Check onChange={() => {}} value={allSelected} />
+  const options = (
+    <div className="flex flex-col gap-1">
+      {list && uniqBy(integrations, (i) => i.customer?.id).length > 1 && (
+        <div className="px-2 text-sm font-semibold text-newTableText">
+          {t('channels', 'Channels')}
         </div>
-        {channels.map((p) => (
-          <IntegrationListRow
-            key={p.id}
-            integration={p}
-            selected={selectedIds.includes(p.id)}
-            onClick={toggle(p.id)}
+      )}
+      <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-sm font-semibold transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none">
+        <input
+          type="checkbox"
+          checked={allSelected}
+          onChange={toggleAll}
+          className="size-4 shrink-0 accent-[var(--color-custom45)]"
+        />
+        {t('select_all', 'Select all')}
+      </label>
+      {channels.map((channel) => (
+        <label
+          key={channel.id}
+          className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-sm transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none"
+        >
+          <input
+            type="checkbox"
+            checked={selectedIds.includes(channel.id)}
+            onChange={toggle(channel.id)}
+            className="size-4 shrink-0 accent-[var(--color-custom45)]"
           />
-        ))}
-      </div>
-    );
-  }
+          <span className="relative size-7 shrink-0">
+            <img
+              className="size-7 rounded-full"
+              src={channel.picture || '/no-picture.jpg'}
+              alt=""
+            />
+            <img
+              className="absolute -bottom-0.5 -end-0.5 size-3.5 rounded border border-newTableBorder bg-newBgColorInner"
+              src={`/icons/platforms/${channel.identifier}.${
+                channel.identifier === 'youtube' ? 'svg' : 'png'
+              }`}
+              alt=""
+            />
+          </span>
+          <span className="min-w-0 truncate" title={channel.name}>
+            {channel.name}
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+
+  if (list) return options;
 
   return (
-    <div className="relative select-none z-[500]" ref={ref}>
-      <div
-        data-tooltip-id="tooltip"
-        data-tooltip-content={t('select_channels_tooltip', 'Select Channels')}
+    <div
+      className="relative z-[500]"
+      ref={ref}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        aria-label={t('select_channels_tooltip', 'Select Channels')}
+        aria-expanded={open}
+        title={t('select_channels_tooltip', 'Select Channels')}
         onClick={openClose}
         className={clsx(
-          'relative z-[20] cursor-pointer h-[42px] rounded-[8px] px-[12px] border flex items-center',
-          open || !allSelected ? 'border-[#612BD3]' : 'border-newColColor'
+          'flex min-h-10 cursor-pointer items-center rounded-lg border px-3 transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none',
+          open || !allSelected
+            ? 'border-btnPrimary bg-boxFocused text-[var(--accent-foreground)]'
+            : 'border-newTableBorder'
         )}
       >
         <FilterIcon />
-      </div>
+      </button>
       {open && (
         <div
           style={pos}
-          className="flex flex-col fixed py-[12px] bg-newBgColorInner menu-shadow min-w-[250px] max-h-[320px] overflow-y-auto"
+          className="fixed max-h-80 w-[min(250px,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-newTableBorder bg-newBgColorInner p-2 shadow-sm"
         >
-          <div className="p-[12px] hover:bg-newBgColor text-[14px] font-[600] flex items-center">
-            <Checkbox
-              disableForm={true}
-              checked={allSelected}
-              onChange={toggleAll}
-              label={t('select_all', 'Select all')}
-            />
-          </div>
-          {channels.map((p) => (
-            <div
-              key={p.id}
-              className="p-[12px] hover:bg-newBgColor text-[14px] font-[500] flex items-center gap-[10px]"
-            >
-              <Checkbox
-                disableForm={true}
-                checked={selectedIds.includes(p.id)}
-                onChange={toggle(p.id)}
-              />
-              <img
-                className="w-[24px] h-[24px] rounded-full"
-                src={p.picture || '/no-picture.jpg'}
-                alt=""
-              />
-              <div className="truncate">{p.name}</div>
-            </div>
-          ))}
+          {options}
         </div>
       )}
     </div>

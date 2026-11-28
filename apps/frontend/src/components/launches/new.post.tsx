@@ -76,8 +76,9 @@ export const NewPost = () => {
   }, [integrations, sets]);
   return (
     <button
+      type="button"
       onClick={createAPost}
-      className="text-white flex-1 pt-[12px] pb-[14px] ps-[16px] pe-[20px] group-[.sidebar]:p-0 min-h-[44px] max-h-[44px] rounded-md bg-btnPrimary flex justify-center items-center gap-[5px] outline-none"
+      className="flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-lg bg-customColor45 px-3 text-sm font-semibold text-white transition-colors duration-150 hover:bg-[var(--accent-foreground)] active:bg-customColor50 motion-reduce:transition-none"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
@@ -85,7 +86,8 @@ export const NewPost = () => {
         height="20"
         viewBox="0 0 21 20"
         fill="none"
-        className="min-w-[21px] min-h-[20px]"
+        className="shrink-0"
+        aria-hidden="true"
       >
         <path
           d="M10.5001 4.16699V15.8337M4.66675 10.0003H16.3334"
@@ -95,9 +97,9 @@ export const NewPost = () => {
           strokeLinejoin="round"
         />
       </svg>
-      <div className="flex-1 text-start text-[14px] group-[.sidebar]:hidden">
+      <span className="min-w-0 truncate">
         {t('create_new_post', 'Create Post')}
-      </div>
+      </span>
     </button>
   );
 };

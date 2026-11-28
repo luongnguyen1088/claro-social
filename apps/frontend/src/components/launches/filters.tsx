@@ -1,13 +1,17 @@
 'use client';
 
-import { useCalendar, ListStateFilter } from '@gitroom/frontend/components/launches/calendar.context';
+import {
+  CalendarContext,
+  useCalendar,
+  ListStateFilter,
+} from '@gitroom/frontend/components/launches/calendar.context';
 import clsx from 'clsx';
-import dayjs from 'dayjs';
-import { useCallback, useState } from 'react';
+import { ReactNode, useCallback, useMemo, useState } from 'react';
 import { SelectCustomer } from '@gitroom/frontend/components/launches/select.customer';
 import { SelectChannels } from '@gitroom/frontend/components/launches/select.channels';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
-import i18next from 'i18next';
+import { State } from '@prisma/client';
+import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { newDayjs } from '@gitroom/frontend/components/layout/set.timezone';
 import { BottomSheet } from '@gitroom/frontend/components/ui/bottom.sheet.component';
 import { FilterIcon } from '@gitroom/frontend/components/ui/icons';
@@ -43,233 +47,78 @@ function getDateRange(
   }
 }
 
-export const Filters = () => {
+const control =
+  'min-h-[40px] max-w-full rounded-lg border border-newTableBorder bg-newBgColorInner px-3 text-sm text-btnText';
+const interactive =
+  'cursor-pointer transition-colors duration-150 motion-reduce:transition-none hover:bg-boxHover active:bg-newColColor disabled:cursor-default disabled:opacity-50';
+
+export function usePostStatusLabels() {
+  const t = useT();
+  return {
+    DRAFT: t('draft', 'Draft'),
+    QUEUE: t('queued', 'Queued'),
+    PUBLISHED: t('published', 'Published'),
+    ERROR: t('calendar_post_error', 'Error'),
+  };
+}
+
+export const Filters = ({ children }: { children: ReactNode }) => {
   const calendar = useCalendar();
   const t = useT();
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // Set dayjs locale based on current language
-  const currentLanguage = i18next.resolvedLanguage || 'en';
-  dayjs.locale();
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState<State | ''>('');
+  const [tagId, setTagId] = useState('');
+  const statusLabels = usePostStatusLabels();
 
-  // Calculate display date range text, short is the phone version
-  const getDisplayText = (short?: boolean) => {
-    const startDate = newDayjs(calendar.startDate);
-    const endDate = newDayjs(calendar.endDate);
+  const start = newDayjs(calendar.startDate);
+  const end = newDayjs(calendar.endDate);
+  const dateLabel =
+    calendar.display === 'month'
+      ? start.format('MMMM YYYY')
+      : calendar.display === 'week'
+      ? `${start.format('L')} – ${end.format('L')}`
+      : start.format('ddd, L');
 
-    switch (calendar.display) {
-      case 'day':
-        return startDate.format(short ? 'ddd (L)' : 'dddd (L)');
-      case 'week':
-        return `${startDate.format('L')} - ${endDate.format('L')}`;
-      case 'month':
-        return startDate.format('MMMM YYYY');
-      default:
-        return '';
-    }
+  const display = calendar.display as 'day' | 'week' | 'month' | 'list';
+  const setView = (view: typeof display) => {
+    if (view === 'list' && display === view) return;
+    const range = getDateRange(view);
+    if (
+      display === view &&
+      calendar.startDate === range.startDate &&
+      calendar.endDate === range.endDate
+    )
+      return;
+    calendar.setFilters({
+      ...range,
+      display: view,
+      customer: calendar.customer,
+    });
   };
 
-  const setToday = useCallback(() => {
-    const today = newDayjs();
-    const currentRange = getDateRange(
-      calendar.display as 'day' | 'week' | 'month'
-    );
-
-    // Check if we're already showing today's range
-    if (
-      calendar.startDate === currentRange.startDate &&
-      calendar.endDate === currentRange.endDate
-    ) {
-      return; // No need to set the same range
-    }
-
+  const setCustomer = (customer: string) => {
+    if (calendar.customer === customer) return;
     calendar.setFilters({
-      startDate: currentRange.startDate,
-      endDate: currentRange.endDate,
-      display: calendar.display as 'day' | 'week' | 'month',
+      startDate: calendar.startDate,
+      endDate: calendar.endDate,
+      display,
+      customer,
+    });
+  };
+
+  const moveDate = (direction: number) => {
+    if (display === 'list') return;
+    const nextStart = start.add(direction, display);
+    calendar.setFilters({
+      ...getDateRange(display, nextStart.format('YYYY-MM-DD')),
+      display,
       customer: calendar.customer,
     });
-  }, [calendar]);
-
-  const setDay = useCallback(() => {
-    // If already in day view and showing today, don't change
-    if (calendar.display === 'day') {
-      const todayRange = getDateRange('day');
-      if (calendar.startDate === todayRange.startDate) {
-        return;
-      }
-    }
-
-    const range = getDateRange('day');
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: 'day',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const setWeek = useCallback(() => {
-    // If already in week view and showing current week, don't change
-    if (calendar.display === 'week') {
-      const currentWeekRange = getDateRange('week');
-      if (calendar.startDate === currentWeekRange.startDate) {
-        return;
-      }
-    }
-
-    const range = getDateRange('week');
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: 'week',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const setMonth = useCallback(() => {
-    // If already in month view and showing current month, don't change
-    if (calendar.display === 'month') {
-      const currentMonthRange = getDateRange('month');
-      if (calendar.startDate === currentMonthRange.startDate) {
-        return;
-      }
-    }
-
-    const range = getDateRange('month');
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: 'month',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const setList = useCallback(() => {
-    if (calendar.display === 'list') {
-      return;
-    }
-
-    const range = getDateRange('list');
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: 'list',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const setCalendarView = useCallback(() => {
-    if (calendar.display !== 'list') {
-      return;
-    }
-
-    const range = getDateRange('week');
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: 'week',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const setCustomer = useCallback(
-    (customer: string) => {
-      if (calendar.customer === customer) {
-        return; // No need to set the same customer
-      }
-      calendar.setFilters({
-        startDate: calendar.startDate,
-        endDate: calendar.endDate,
-        display: calendar.display as 'day' | 'week' | 'month',
-        customer: customer,
-      });
-    },
-    [calendar]
-  );
-
-  const next = useCallback(() => {
-    const currentStart = newDayjs(calendar.startDate);
-    let nextStart: dayjs.Dayjs;
-
-    switch (calendar.display) {
-      case 'day':
-        nextStart = currentStart.add(1, 'day');
-        break;
-      case 'week':
-        nextStart = currentStart.add(1, 'week');
-        break;
-      case 'month':
-        nextStart = currentStart.add(1, 'month');
-        break;
-      default:
-        nextStart = currentStart.add(1, 'week');
-    }
-
-    const range = getDateRange(
-      calendar.display as 'day' | 'week' | 'month',
-      nextStart.format('YYYY-MM-DD')
-    );
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: calendar.display as 'day' | 'week' | 'month',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const previous = useCallback(() => {
-    const currentStart = newDayjs(calendar.startDate);
-    let prevStart: dayjs.Dayjs;
-
-    switch (calendar.display) {
-      case 'day':
-        prevStart = currentStart.subtract(1, 'day');
-        break;
-      case 'week':
-        prevStart = currentStart.subtract(1, 'week');
-        break;
-      case 'month':
-        prevStart = currentStart.subtract(1, 'month');
-        break;
-      default:
-        prevStart = currentStart.subtract(1, 'week');
-    }
-
-    const range = getDateRange(
-      calendar.display as 'day' | 'week' | 'month',
-      prevStart.format('YYYY-MM-DD')
-    );
-    calendar.setFilters({
-      startDate: range.startDate,
-      endDate: range.endDate,
-      display: calendar.display as 'day' | 'week' | 'month',
-      customer: calendar.customer,
-    });
-  }, [calendar]);
-
-  const setCurrent = useCallback(
-    (type: 'day' | 'week' | 'month') => () => {
-      if (type === 'day') {
-        setDay();
-      } else if (type === 'week') {
-        setWeek();
-      } else if (type === 'month') {
-        setMonth();
-      }
-    },
-    [setDay, setWeek, setMonth]
-  );
+  };
 
   const isListView = calendar.display === 'list';
-
-  const setListStateFilter = useCallback(
-    (next: ListStateFilter) => () => {
-      if (calendar.listState === next) return;
-      calendar.setListState(next);
-    },
-    [calendar]
-  );
 
   const listStateOptions: { value: ListStateFilter; label: string }[] = [
     { value: 'all', label: t('all', 'All') },
@@ -290,272 +139,253 @@ export const Filters = () => {
     }
   }, [calendar]);
 
+  const tags = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const post of calendar.posts) {
+      for (const { tag } of post.tags) options.set(tag.id, tag.name);
+    }
+    return options;
+  }, [calendar.posts]);
+  const search = query.trim().toLocaleLowerCase();
+  const filtered = Boolean(search || status || tagId);
+  const posts = useMemo(() => {
+    if (isListView || !filtered) return calendar.posts;
+    return calendar.posts.filter(
+      (post) =>
+        (!status || post.state === status) &&
+        (!tagId || post.tags.some(({ tag }) => tag.id === tagId)) &&
+        (!search ||
+          stripHtmlValidation('none', post.content || '', false, true, false)
+            .toLocaleLowerCase()
+            .includes(search))
+    );
+  }, [calendar.posts, filtered, isListView, search, status, tagId]);
+
+  const views = [
+    { value: 'day', label: t('day', 'Day'), select: () => setView('day') },
+    { value: 'week', label: t('week', 'Week'), select: () => setView('week') },
+    {
+      value: 'month',
+      label: t('month', 'Month'),
+      select: () => setView('month'),
+    },
+    { value: 'list', label: t('list', 'List'), select: () => setView('list') },
+  ];
+  const customerControl = {
+    customer: calendar.customer as string,
+    onChange: setCustomer,
+    integrations: calendar.integrations,
+  };
+
   return (
-    <div className="text-textColor flex flex-row flex-wrap gap-[8px] items-center select-none">
-      {/* phones: view switcher and filter first, then the date or list row */}
-      {!isListView && (
-        <div className="flex flex-grow flex-row items-center gap-[10px] mobile:order-3 mobile:basis-full mobile:min-w-0 mobile:gap-[8px]">
-          <div className="border h-[42px] border-newTableBorder bg-newTableBorder gap-[1px] flex items-center rounded-[8px] overflow-hidden mobile:flex-1 mobile:min-w-0">
-            <div
-              onClick={previous}
-              className="cursor-pointer text-textColor rtl:rotate-180 px-[9px] mobile:px-0 mobile:w-[36px] bg-newBgColorInner h-full flex items-center justify-center hover:text-textItemFocused hover:bg-boxFocused"
-            >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="8"
-                height="12"
-                viewBox="0 0 8 12"
-                fill="none"
-              >
-                <path
-                  d="M6.5 11L1.5 6L6.5 1"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+    <>
+      <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-newTableBorder bg-newBgColorInner p-2.5">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <div className="flex max-w-full min-w-0 items-center gap-1">
+              {([false, true] as const).map((forward) => (
+                <button
+                  key={String(forward)}
+                  type="button"
+                  aria-label={
+                    forward ? t('next', 'Next') : t('previous', 'Previous')
+                  }
+                  disabled={
+                    isListView &&
+                    (forward
+                      ? calendar.listPage >= calendar.listTotalPages - 1
+                      : calendar.listPage === 0)
+                  }
+                  onClick={
+                    isListView
+                      ? forward
+                        ? nextPage
+                        : previousPage
+                      : () => moveDate(forward ? 1 : -1)
+                  }
+                  className={clsx(
+                    control,
+                    interactive,
+                    'grid w-9 shrink-0 place-items-center px-0'
+                  )}
+                >
+                  <svg
+                    aria-hidden="true"
+                    width="8"
+                    height="12"
+                    viewBox="0 0 8 12"
+                    fill="none"
+                    className={clsx(
+                      'shrink-0',
+                      forward ? 'rotate-180 rtl:rotate-0' : 'rtl:rotate-180'
+                    )}
+                  >
+                    <path
+                      d="M6.5 11L1.5 6L6.5 1"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              ))}
             </div>
-            <div className="min-w-[200px] mobile:min-w-0 mobile:flex-1 text-center bg-newBgColorInner h-full flex items-center justify-center">
-              <div className="py-[3px] px-[9px] mobile:px-[4px] rounded-[5px] transition-all text-[14px] mobile:truncate">
-                <span className="mobile:hidden">{getDisplayText()}</span>
-                <span className="hidden mobile:inline">
-                  {getDisplayText(true)}
-                </span>
-              </div>
-            </div>
-            <div
-              onClick={next}
-              className="cursor-pointer text-textColor rtl:rotate-180 px-[9px] mobile:px-0 mobile:w-[36px] bg-newBgColorInner h-full flex items-center justify-center hover:text-textItemFocused hover:bg-boxFocused"
-            >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="8"
-                height="12"
-                viewBox="0 0 8 12"
-                fill="none"
-              >
-                <path
-                  d="M1.5 11L6.5 6L1.5 1"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-          </div>
-          <div className="flex-1 mobile:flex-none text-[14px] font-[500]">
-            <div className="text-center flex h-[42px]">
-              <div
-                onClick={setToday}
-                className="hover:text-textItemFocused hover:bg-boxFocused py-[3px] px-[9px] flex justify-center items-center rounded-[8px] transition-all cursor-pointer text-[14px] bg-newBgColorInner border border-newTableBorder"
-              >
-                {t('today', 'Today')}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-      {isListView && (
-        <div className="flex flex-grow flex-row items-center gap-[10px] mobile:flex-wrap mobile:order-3 mobile:basis-full mobile:min-w-0 mobile:gap-[8px]">
-          <div
-            className={clsx(
-              'border h-[42px] border-newTableBorder bg-newTableBorder gap-[1px] flex items-center rounded-[8px] overflow-hidden mobile:order-2 mobile:w-full',
-              calendar.listTotalPages <= 1 && 'mobile:hidden'
-            )}
-          >
-            <div
-              onClick={previousPage}
-              className={clsx(
-                'text-textColor rtl:rotate-180 px-[9px] mobile:px-0 mobile:w-[36px] bg-newBgColorInner h-full flex items-center justify-center',
-                calendar.listPage > 0
-                  ? 'cursor-pointer hover:text-textItemFocused hover:bg-boxFocused'
-                  : 'opacity-50 cursor-not-allowed'
-              )}
-            >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="8"
-                height="12"
-                viewBox="0 0 8 12"
-                fill="none"
-              >
-                <path
-                  d="M6.5 11L1.5 6L6.5 1"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-            <div className="min-w-[200px] mobile:min-w-0 mobile:flex-1 text-center bg-newBgColorInner h-full flex items-center justify-center">
-              <div className="py-[3px] px-[9px] rounded-[5px] transition-all text-[14px]">
-                {t('page', 'Page')} {calendar.listPage + 1} {t('of', 'of')} {Math.max(1, calendar.listTotalPages)}
-              </div>
-            </div>
-            <div
-              onClick={nextPage}
-              className={clsx(
-                'text-textColor rtl:rotate-180 px-[9px] mobile:px-0 mobile:w-[36px] bg-newBgColorInner h-full flex items-center justify-center',
-                calendar.listPage < calendar.listTotalPages - 1
-                  ? 'cursor-pointer hover:text-textItemFocused hover:bg-boxFocused'
-                  : 'opacity-50 cursor-not-allowed'
-              )}
-            >
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                width="8"
-                height="12"
-                viewBox="0 0 8 12"
-                fill="none"
-              >
-                <path
-                  d="M1.5 11L6.5 6L1.5 1"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-          </div>
-          <div className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500] mobile:order-1 mobile:w-full mobile:overflow-x-auto">
-            {listStateOptions.map((option) => (
-              <div
-                key={option.value}
-                onClick={setListStateFilter(option.value)}
+            {!isListView && (
+              <button
+                type="button"
+                onClick={() => setView(display)}
                 className={clsx(
-                  'pt-[6px] pb-[5px] cursor-pointer min-w-[80px] px-[12px] text-center rounded-[6px] mobile:flex-1 mobile:min-w-fit mobile:px-[8px] mobile:whitespace-nowrap',
-                  calendar.listState === option.value &&
-                    'text-textItemFocused bg-boxFocused'
+                  control,
+                  interactive,
+                  'whitespace-nowrap font-medium'
                 )}
               >
-                {option.label}
-              </div>
+                {t('today', 'Today')}
+              </button>
+            )}
+            <span
+              aria-live="polite"
+              className="min-w-0 max-w-full truncate px-1 text-sm font-semibold tabular-nums"
+              title={isListView ? undefined : dateLabel}
+            >
+              {isListView ? (
+                <>
+                  {t('page', 'Page')} {calendar.listPage + 1} {t('of', 'of')}{' '}
+                  {Math.max(1, calendar.listTotalPages)}
+                </>
+              ) : (
+                dateLabel
+              )}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label={t('calendar_view', 'Calendar view')}
+            className="flex max-w-full flex-wrap gap-1 rounded-lg bg-btnSimple p-1"
+          >
+            {views.map(({ value, label, select }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={calendar.display === value}
+                onClick={select}
+                className={clsx(
+                  interactive,
+                  'min-h-8 min-w-0 truncate rounded-md px-2.5 text-sm font-medium',
+                  calendar.display === value &&
+                    'bg-newBgColorInner text-[var(--accent-foreground)] ring-1 ring-inset ring-newTableBorder'
+                )}
+              >
+                {label}
+              </button>
             ))}
           </div>
-          <div className="flex-1 mobile:hidden" />
         </div>
-      )}
-      {/* phones get a single filter button that opens the filters sheet */}
-      <div className="contents mobile:hidden">
-        <SelectCustomer
-          customer={calendar.customer as string}
-          onChange={(customer: string) => setCustomer(customer)}
-          integrations={calendar.integrations}
-        />
-        <SelectChannels />
-      </div>
-      {calendar.integrations.length > 1 && (
-        <div
-          onClick={() => setFiltersOpen(true)}
-          className={clsx(
-            'hidden mobile:flex mobile:order-2 relative w-[42px] h-[42px] rounded-[8px] border justify-center items-center cursor-pointer',
-            calendar.selectedChannels
-              ? 'border-[#612BD3] text-[#612BD3]'
-              : 'border-newTableBorder'
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-newTableBorder pt-2">
+          <div className="contents mobile:hidden">
+            <SelectCustomer {...customerControl} />
+            <SelectChannels />
+          </div>
+          {calendar.integrations.length > 1 && (
+            <button
+              type="button"
+              aria-label={t('select_channels', 'Select Channels')}
+              aria-expanded={filtersOpen}
+              onClick={() => setFiltersOpen(true)}
+              className={clsx(
+                control,
+                interactive,
+                'hidden mobile:flex shrink-0 items-center',
+                (calendar.selectedChannels || calendar.customer) &&
+                  'border-btnPrimary bg-boxFocused text-[var(--accent-foreground)]'
+              )}
+            >
+              <FilterIcon />
+            </button>
           )}
-        >
-          <FilterIcon />
-          {calendar.selectedChannels && (
-            <div className="absolute top-[6px] end-[6px] w-[6px] h-[6px] rounded-full bg-[#612BD3]" />
+          {isListView ? (
+            <select
+              aria-label={t('status', 'Status')}
+              value={calendar.listState}
+              onChange={(event) =>
+                calendar.setListState(event.target.value as ListStateFilter)
+              }
+              className={clsx(control, interactive)}
+            >
+              {listStateOptions.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <>
+              <input
+                type="search"
+                aria-label={t('calendar_search_posts', 'Search posts')}
+                placeholder={t('calendar_search_posts', 'Search posts')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                className={clsx(
+                  control,
+                  'min-w-0 flex-[1_1_9rem] sm:max-w-56 placeholder:text-textItemBlur'
+                )}
+              />
+              <select
+                aria-label={t('status', 'Status')}
+                value={status}
+                onChange={(event) =>
+                  setStatus(event.target.value as State | '')
+                }
+                className={clsx(control, interactive, 'min-w-0')}
+              >
+                <option value="">
+                  {t('calendar_all_statuses', 'All statuses')}
+                </option>
+                {Object.entries(statusLabels).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={t('tags', 'Tags')}
+                value={tagId}
+                onChange={(event) => setTagId(event.target.value)}
+                className={clsx(
+                  control,
+                  interactive,
+                  'min-w-0 max-w-[12rem] truncate'
+                )}
+              >
+                <option value="">{t('calendar_all_tags', 'All tags')}</option>
+                {tagId && !tags.has(tagId) && (
+                  <option value={tagId}>
+                    {t('calendar_selected_tag', 'Selected tag')}
+                  </option>
+                )}
+                {Array.from(tags, ([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              {filtered && (
+                <button
+                  type="button"
+                  className={clsx(control, interactive)}
+                  onClick={() => {
+                    setQuery('');
+                    setStatus('');
+                    setTagId('');
+                  }}
+                >
+                  {t('calendar_clear_filters', 'Clear filters')}
+                </button>
+              )}
+            </>
           )}
-        </div>
-      )}
-      <div
-        className={clsx(
-          'flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500] mobile:order-1 mobile:flex-1 mobile:overflow-x-auto',
-          isListView && 'hidden mobile:flex'
-        )}
-      >
-        <div
-          className={clsx(
-            'pt-[6px] pb-[5px] cursor-pointer w-[74px] mobile:w-auto mobile:flex-1 mobile:min-w-fit mobile:px-[6px] mobile:whitespace-nowrap text-center rounded-[6px]',
-            calendar.display === 'day' && 'text-textItemFocused bg-boxFocused'
-          )}
-          onClick={setDay}
-        >
-          {t('day', 'Day')}
-        </div>
-        <div
-          className={clsx(
-            'pt-[6px] pb-[5px] cursor-pointer w-[74px] mobile:w-auto mobile:flex-1 mobile:min-w-fit mobile:px-[6px] mobile:whitespace-nowrap text-center rounded-[6px]',
-            calendar.display === 'week' && 'text-textItemFocused bg-boxFocused'
-          )}
-          onClick={setWeek}
-        >
-          {t('week', 'Week')}
-        </div>
-        <div
-          className={clsx(
-            'pt-[6px] pb-[5px] cursor-pointer w-[74px] mobile:w-auto mobile:flex-1 mobile:min-w-fit mobile:px-[6px] mobile:whitespace-nowrap text-center rounded-[6px]',
-            calendar.display === 'month' && 'text-textItemFocused bg-boxFocused'
-          )}
-          onClick={setMonth}
-        >
-          {t('month', 'Month')}
-        </div>
-        {/* the list toggle joins the view switcher on phones */}
-        <div
-          className={clsx(
-            'hidden mobile:block pt-[6px] pb-[5px] cursor-pointer mobile:flex-1 mobile:min-w-fit mobile:px-[6px] mobile:whitespace-nowrap text-center rounded-[6px]',
-            isListView && 'text-textItemFocused bg-boxFocused'
-          )}
-          onClick={setList}
-        >
-          {t('list', 'List')}
-        </div>
-      </div>
-      <div className="flex flex-row p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500] mobile:hidden">
-        <div
-          onClick={setCalendarView}
-          className={clsx(
-            'pt-[6px] pb-[5px] cursor-pointer flex justify-center items-center w-[34px] text-center rounded-[6px]',
-            !isListView && 'text-textItemFocused bg-boxFocused'
-          )}
-        >
-          {/*calendar*/}
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="17"
-            height="19"
-            viewBox="0 0 17 19"
-            fill="none"
-          >
-            <path
-              d="M15.75 7.41667H0.75M11.5833 0.75V4.08333M4.91667 0.75V4.08333M4.75 17.4167H11.75C13.1501 17.4167 13.8502 17.4167 14.385 17.1442C14.8554 16.9045 15.2378 16.522 15.4775 16.0516C15.75 15.5169 15.75 14.8168 15.75 13.4167V6.41667C15.75 5.01654 15.75 4.31647 15.4775 3.78169C15.2378 3.31129 14.8554 2.92883 14.385 2.68915C13.8502 2.41667 13.1501 2.41667 11.75 2.41667H4.75C3.34987 2.41667 2.6498 2.41667 2.11502 2.68915C1.64462 2.92883 1.26217 3.31129 1.02248 3.78169C0.75 4.31647 0.75 5.01654 0.75 6.41667V13.4167C0.75 14.8168 0.75 15.5169 1.02248 16.0516C1.26217 16.522 1.64462 16.9045 2.11502 17.1442C2.6498 17.4167 3.34987 17.4167 4.75 17.4167Z"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
-        <div
-          onClick={setList}
-          className={clsx(
-            'pt-[6px] pb-[5px] flex justify-center items-center cursor-pointer w-[34px] text-center rounded-[6px]',
-            isListView && 'text-textItemFocused bg-boxFocused'
-          )}
-        >
-          {/*list*/}
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="20"
-            height="20"
-            viewBox="0 0 20 20"
-            fill="none"
-          >
-            <path
-              d="M17.5 10L7.5 10M17.5 5.00002L7.5 5.00002M17.5 15L7.5 15M4.16667 10C4.16667 10.4603 3.79357 10.8334 3.33333 10.8334C2.8731 10.8334 2.5 10.4603 2.5 10C2.5 9.53978 2.8731 9.16669 3.33333 9.16669C3.79357 9.16669 4.16667 9.53978 4.16667 10ZM4.16667 5.00002C4.16667 5.46026 3.79357 5.83335 3.33333 5.83335C2.8731 5.83335 2.5 5.46026 2.5 5.00002C2.5 4.53978 2.8731 4.16669 3.33333 4.16669C3.79357 4.16669 4.16667 4.53978 4.16667 5.00002ZM4.16667 15C4.16667 15.4603 3.79357 15.8334 3.33333 15.8334C2.8731 15.8334 2.5 15.4603 2.5 15C2.5 14.5398 2.8731 14.1667 3.33333 14.1667C3.79357 14.1667 4.16667 14.5398 4.16667 15Z"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
         </div>
       </div>
       {filtersOpen && (
@@ -567,15 +397,26 @@ export const Filters = () => {
             onClick: () => setFiltersOpen(false),
           }}
         >
-          <SelectCustomer
-            list={true}
-            customer={calendar.customer as string}
-            onChange={(customer: string) => setCustomer(customer)}
-            integrations={calendar.integrations}
-          />
-          <SelectChannels list={true} />
+          <SelectCustomer {...customerControl} list />
+          <SelectChannels list />
         </BottomSheet>
       )}
-    </div>
+      {!isListView &&
+        !calendar.loading &&
+        !posts.length &&
+        (filtered || calendar.selectedChannels) && (
+          <p
+            role="status"
+            className="rounded-lg border border-newTableBorder bg-newBgColorInner px-3 py-2 text-sm text-newTableText"
+          >
+            {t('calendar_no_matching_posts', 'No posts match these filters.')}
+          </p>
+        )}
+      <CalendarContext.Provider
+        value={posts === calendar.posts ? calendar : { ...calendar, posts }}
+      >
+        {children}
+      </CalendarContext.Provider>
+    </>
   );
 };

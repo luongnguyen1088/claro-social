@@ -657,7 +657,9 @@ export const LaunchesComponent = () => {
               <h2 className="group-[.sidebar]:hidden flex-1 text-[20px] font-[500]">
                 {t('channels')}
               </h2>
-              <div
+              <button
+                type="button"
+                aria-label={t('close', 'Close')}
                 onClick={() => setChannelsOpen(false)}
                 className="hidden mobile:flex text-btnText bg-btnSimple rounded-[6px] w-[28px] h-[28px] items-center justify-center cursor-pointer select-none"
               >
@@ -675,8 +677,11 @@ export const LaunchesComponent = () => {
                     strokeLinecap="round"
                   />
                 </svg>
-              </div>
-              <div
+              </button>
+              <button
+                type="button"
+                aria-label={t('channels', 'Channels')}
+                aria-expanded={collapseMenu !== '1'}
                 onClick={() =>
                   setCollapseMenu(collapseMenu === '1' ? '0' : '1')
                 }
@@ -697,16 +702,10 @@ export const LaunchesComponent = () => {
                     strokeLinejoin="round"
                   />
                 </svg>
-              </div>
+              </button>
             </div>
             <div className="flex flex-col gap-[8px] group-[.sidebar]:mx-auto group-[.sidebar]:w-[44px]">
               <AddProviderButton update={() => update(true)} />
-              <div className="flex gap-[8px] group-[.sidebar]:flex-col mobile:hidden">
-                {sortedIntegrations?.length > 0 && <NewPost />}
-                {sortedIntegrations?.length > 0 &&
-                  user?.tier?.ai &&
-                  billingEnabled && <GeneratorComponent />}
-              </div>
             </div>
             <div className="gap-[32px] flex flex-col select-none flex-1">
               {sortedIntegrations.length === 0 &&
@@ -757,13 +756,22 @@ export const LaunchesComponent = () => {
             </div>
           </div>
         </div>
-        <div className="bg-newBgColorInner flex-1 min-w-0 flex-col flex p-[20px] mobile:p-[12px] gap-[12px] mobile:min-h-[600px]">
-          <div className="hidden mobile:flex gap-[8px]">
-            <div
+        <div className="flex min-w-0 flex-1 flex-col gap-3 bg-newBgColor p-5 mobile:min-h-[600px] mobile:p-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h1 className="me-auto min-w-0 truncate text-xl font-semibold">
+              {t('calendar', 'Calendar')}
+            </h1>
+            <button
+              type="button"
+              aria-label={t('channels', 'Channels')}
+              aria-expanded={channelsOpen}
               onClick={() => setChannelsOpen(true)}
-              className="cursor-pointer h-[44px] px-[12px] bg-btnSimple text-btnText rounded-[8px] flex items-center gap-[8px] select-none"
+              className="hidden min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-lg bg-btnSimple px-3 text-btnText transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none mobile:flex"
             >
-              <div className="flex -space-x-[10px] rtl:space-x-reverse">
+              <span
+                className="flex shrink-0 -space-x-[10px] rtl:space-x-reverse"
+                aria-hidden="true"
+              >
                 {sortedIntegrations.slice(0, 3).map((integration: any) => (
                   <ImageWithFallback
                     key={integration.id}
@@ -775,26 +783,31 @@ export const LaunchesComponent = () => {
                     height={24}
                   />
                 ))}
-              </div>
-              <div className="text-[14px] font-[500]">
+              </span>
+              <span className="min-w-0 truncate text-sm font-medium">
                 {sortedIntegrations.length || t('channels')}
-              </div>
-            </div>
-            {sortedIntegrations?.length > 0 ? (
-              <>
+              </span>
+            </button>
+            {sortedIntegrations.length > 0 ? (
+              <div className="flex min-w-0 max-w-full items-center gap-2">
+                {user?.tier?.ai && billingEnabled && (
+                  <div className="shrink-0">
+                    <GeneratorComponent />
+                  </div>
+                )}
                 <NewPost />
-                {user?.tier?.ai && billingEnabled && <GeneratorComponent />}
-              </>
+              </div>
             ) : (
-              <div className="flex-1">
+              <div className="hidden mobile:block">
                 <AddProviderButton update={() => update(true)} />
               </div>
             )}
           </div>
-          <Filters />
-          <div className="flex-1 flex">
-            <Calendar />
-          </div>
+          <Filters>
+            <div className="flex min-h-0 min-w-0 flex-1">
+              <Calendar />
+            </div>
+          </Filters>
         </div>
       </CalendarWeekProvider>
     </DNDProvider>

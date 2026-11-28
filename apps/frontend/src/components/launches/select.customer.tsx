@@ -9,7 +9,10 @@ import { useClickOutside } from '@mantine/hooks';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useLaunchStore } from '@gitroom/frontend/components/new-launch/store';
 import { useShallow } from 'zustand/react/shallow';
-import { UserIcon, DropdownArrowIcon } from '@gitroom/frontend/components/ui/icons';
+import {
+  UserIcon,
+  DropdownArrowIcon,
+} from '@gitroom/frontend/components/ui/icons';
 
 export const SelectCustomer: FC<{
   onChange: (value: string) => void;
@@ -28,6 +31,7 @@ export const SelectCustomer: FC<{
   const [customer, setCustomer] = useState(currentCustomer || '');
   const [pos, setPos] = useState<any>({});
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const ref = useClickOutside(() => {
     if (open) {
       setOpen(false);
@@ -40,8 +44,8 @@ export const SelectCustomer: FC<{
       return;
     }
 
-    const { x, y, width, height } = ref.current?.getBoundingClientRect();
-    setPos({ top: y + height, left: x });
+    const { x, y, height } = ref.current?.getBoundingClientRect();
+    setPos({ top: y + height, left: Math.min(x, window.innerWidth - 266) });
     setOpen(true);
   }, [open]);
 
@@ -80,10 +84,12 @@ export const SelectCustomer: FC<{
         {customers.map((p) => {
           const selected = customer === p.customer?.id;
           return (
-            <div
+            <button
+              type="button"
+              aria-pressed={selected}
               onClick={selectCustomer(p.customer?.id)}
               key={p.customer?.id}
-              className="min-h-[48px] flex items-center justify-between gap-[12px] cursor-pointer select-none"
+              className="flex min-h-12 cursor-pointer items-center justify-between gap-3 rounded-lg px-2 text-start transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none"
             >
               <div className="text-[14px] font-[600] truncate">
                 {p.customer?.name}
@@ -91,14 +97,14 @@ export const SelectCustomer: FC<{
               <div
                 className={clsx(
                   'w-[24px] h-[24px] min-w-[24px] rounded-full border-[1.5px] flex justify-center items-center',
-                  selected ? 'border-[#FC69FF]' : 'border-newTextColor/20'
+                  selected ? 'border-btnPrimary' : 'border-newTextColor/20'
                 )}
               >
                 {selected && (
-                  <div className="w-[12px] h-[12px] rounded-full bg-[#FC69FF]" />
+                  <div className="w-[12px] h-[12px] rounded-full bg-customColor45" />
                 )}
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -106,14 +112,29 @@ export const SelectCustomer: FC<{
   }
 
   return (
-    <div className="relative select-none z-[500]" ref={ref}>
-      <div
+    <div
+      className="relative z-[500]"
+      ref={ref}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        aria-label={t('select_customer_tooltip', 'Select Customer')}
+        aria-expanded={open}
         data-tooltip-id="tooltip"
         data-tooltip-content={t('select_customer_tooltip', 'Select Customer')}
         onClick={openClose}
         className={clsx(
-          'relative z-[20] cursor-pointer h-[42px] rounded-[8px] pl-[16px] pr-[12px] gap-[8px] border flex items-center',
-          open ? 'border-[#612BD3]' : 'border-newColColor'
+          'flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none',
+          open || customer
+            ? 'border-btnPrimary bg-boxFocused text-[var(--accent-foreground)]'
+            : 'border-newTableBorder'
         )}
       >
         <div>
@@ -122,23 +143,25 @@ export const SelectCustomer: FC<{
         <div>
           <DropdownArrowIcon rotated={open} />
         </div>
-      </div>
+      </button>
       {open && (
         <div
           style={pos}
-          className="flex flex-col fixed pt-[12px] bg-newBgColorInner menu-shadow min-w-[250px]"
+          className="fixed flex max-h-80 w-[min(250px,calc(100vw-1rem))] flex-col overflow-y-auto rounded-lg border border-newTableBorder bg-newBgColorInner p-2 shadow-sm"
         >
           <div className="text-[14px] font-[600] px-[12px] mb-[5px]">
             {t('customers', 'Customers')}
           </div>
           {customers.map((p) => (
-            <div
+            <button
+              type="button"
+              aria-pressed={customer === p.customer?.id}
               onClick={selectCustomer(p.customer?.id)}
               key={p.customer?.id}
-              className="p-[12px] hover:bg-newBgColor text-[14px] font-[500] h-[32px] flex items-center"
+              className="min-h-8 cursor-pointer truncate rounded-md px-2 text-start text-sm font-medium transition-colors duration-150 hover:bg-boxHover motion-reduce:transition-none"
             >
               {p.customer?.name}
-            </div>
+            </button>
           ))}
         </div>
       )}

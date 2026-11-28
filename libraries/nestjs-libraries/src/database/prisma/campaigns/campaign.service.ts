@@ -3,6 +3,8 @@ import { CampaignRepository } from './campaign.repository';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import type { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
+import type { AllProvidersSettings } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/all.providers.settings';
 
 const CAMPAIGN_FIELDS = [
   'name', 'notePrompt', 'postingTime', 'postingTimes', 'scheduleDays',
@@ -201,12 +203,47 @@ Trả về định dạng JSON:
     const userPrompt = `Media cần đăng: "${mediaItem?.name || 'Video bài học giá trị'}"
 Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia sẻ kiến thức bổ ích'}"`;
 
+    let caption = await this.callChatCompletion(
+      `${fostaUrl.replace(/\/+$/, '')}/chat/completions`,
+      fostaKey,
+      model,
+      systemPrompt,
+      userPrompt
+    );
+
+    const openAIKey = process.env.OPENAI_API_KEY?.trim();
+    if (!caption && openAIKey && openAIKey !== 'sk-proj-') {
+      caption = await this.callChatCompletion(
+        'https://api.openai.com/v1/chat/completions',
+        openAIKey,
+        process.env.CAMPAIGN_OPENAI_MODEL || 'gpt-4.1-mini',
+        systemPrompt,
+        userPrompt
+      );
+    }
+
+    const campaignTitle = this.safeTitle(campaign.name, 100);
+    const title = this.safeTitle(caption?.title ?? mediaItem?.name ?? campaign.name, 100, campaignTitle);
+    if (!caption) {
+      this.logger.warn('AI caption generation failed. Using default campaign copy.');
+    }
+    return { title, content: caption?.content ?? `${title}\n\n${campaign.hashtags || ''}` };
+  }
+
+  private async callChatCompletion(
+    url: string,
+    apiKey: string,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string
+  ): Promise<{ title: string; content: string } | null> {
     try {
-      const resp = await fetch(`${fostaUrl}/chat/completions`, {
+      const response = await fetch(url, {
         method: 'POST',
+        signal: AbortSignal.timeout(20_000),
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${fostaKey}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
           model,
@@ -218,22 +255,62 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
         }),
       });
 
-      if (!resp.ok) {
-        throw new Error(`AI API status: ${resp.status}`);
-      }
+      if (!response.ok) return null;
 
-      const data = await resp.json();
-      const parsed = JSON.parse(data.choices[0]?.message?.content || '{}');
-      return {
-        title: parsed.title || mediaItem?.name || campaign.name,
-        content: parsed.content || `${mediaItem?.name || campaign.name}\n\n${campaign.hashtags || ''}`,
-      };
-    } catch (err: any) {
-      this.logger.warn(`AI generation failed, fallback to default copy: ${err.message}`);
-      return {
-        title: mediaItem?.name || campaign.name,
-        content: `${mediaItem?.name || campaign.name}\n\n${campaign.hashtags || ''}`,
-      };
+      const data = await response.json();
+      const message = data?.choices?.[0]?.message?.content;
+      if (typeof message !== 'string' || !message.trim()) return null;
+
+      const caption = JSON.parse(message);
+      if (
+        typeof caption?.title !== 'string' || !caption.title.trim() ||
+        typeof caption.content !== 'string' || !caption.content.trim()
+      ) {
+        return null;
+      }
+      return { title: caption.title, content: caption.content };
+    } catch {
+      return null;
+    }
+  }
+
+  private safeTitle(title: string | null | undefined, maxLength: number, fallback = 'Video chia sẻ'): string {
+    const normalized = (title ?? '').replace(/\s+/g, ' ').trim();
+    const truncated = normalized.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+    return [...truncated].length >= 2 ? truncated : fallback;
+  }
+
+  private buildProviderSettings(providerIdentifier: string, title: string): AllProvidersSettings {
+    switch (providerIdentifier) {
+      case 'youtube':
+        return {
+          __type: providerIdentifier,
+          title: this.safeTitle(title, 100),
+          type: 'public',
+          selfDeclaredMadeForKids: 'no',
+          tags: [],
+        };
+      case 'tiktok':
+        return {
+          __type: providerIdentifier,
+          title: this.safeTitle(title, 90),
+          privacy_level: 'PUBLIC_TO_EVERYONE',
+          duet: true,
+          stitch: true,
+          comment: true,
+          autoAddMusic: 'no',
+          video_made_with_ai: false,
+          brand_content_toggle: false,
+          brand_organic_toggle: false,
+          content_posting_method: 'DIRECT_POST',
+        };
+      default:
+        return {
+          __type: providerIdentifier,
+          title: this.safeTitle(title, 100),
+          tags: [],
+          subreddit: [],
+        } as AllProvidersSettings;
     }
   }
 
@@ -269,19 +346,14 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     const postDate = new Date().toISOString();
     const isApproval = campaign.publishMode === 'approval';
 
-    const postPayload = {
+    const postPayload: CreatePostDto = {
       date: postDate,
       order: makeId(10),
       shortLink: false,
-      type: (isApproval ? 'draft' : 'now') as any,
+      type: isApproval ? 'draft' : 'now',
       tags: [],
       posts: targetIntegrations.map((i) => ({
-        settings: {
-          __type: i.providerIdentifier as any,
-          title: generated.title,
-          tags: [],
-          subreddit: [],
-        },
+        settings: this.buildProviderSettings(i.providerIdentifier, generated.title),
         group: makeId(10),
         integration: { id: i.id },
         value: [

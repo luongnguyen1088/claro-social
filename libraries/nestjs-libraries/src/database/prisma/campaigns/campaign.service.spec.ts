@@ -71,6 +71,104 @@ describe('CampaignService', () => {
     jest.useRealTimers();
   });
 
+  describe('generateCaptionWithAI', () => {
+    const originalEnv = process.env;
+    let fetchMock: jest.SpiedFunction<typeof fetch>;
+
+    const completion = (content: string) => new Response(JSON.stringify({
+      choices: [{ message: { content } }],
+    }));
+
+    beforeEach(() => {
+      jest.mocked(service.generateCaptionWithAI).mockRestore();
+      fetchMock = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+      process.env = { ...originalEnv };
+      delete process.env.FOSTA_AI_URL;
+      delete process.env.FOSTA_API_KEY;
+      delete process.env.FOSTA_AI_MODEL;
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.CAMPAIGN_OPENAI_MODEL;
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+    });
+
+    it('uses Fosta first and normalizes and truncates its title', async () => {
+      process.env.OPENAI_API_KEY = 'test-openai-key';
+      const timeout = jest.spyOn(AbortSignal, 'timeout');
+      const title = `Video ${'x'.repeat(94)}`;
+      fetchMock.mockResolvedValueOnce(completion(JSON.stringify({
+        title: `  Video\n${'x'.repeat(110)}  `,
+        content: 'Fosta caption',
+      })));
+
+      await expect(service.generateCaptionWithAI(campaign, media)).resolves.toEqual({
+        title,
+        content: 'Fosta caption',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith('https://codex.fosta.app/v1/chat/completions', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer sk-fosta-internal' }),
+        signal: timeout.mock.results[0].value,
+      }));
+      expect(timeout).toHaveBeenCalledWith(20_000);
+      expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).model).toBe('gpt-6-sol');
+    });
+
+    it.each([
+      ['HTTP error', () => new Response(null, { status: 503 })],
+      ['empty completion', () => completion('')],
+      ['invalid JSON', () => completion('{')],
+      ['missing caption fields', () => completion('{}')],
+    ] as const)('uses OpenAI after a Fosta %s', async (_reason, fostaResponse) => {
+      process.env.OPENAI_API_KEY = 'test-openai-key';
+      const caption = { title: 'OpenAI title', content: 'OpenAI caption' };
+      fetchMock.mockResolvedValueOnce(fostaResponse()).mockResolvedValueOnce(completion(JSON.stringify(caption)));
+
+      await expect(service.generateCaptionWithAI(campaign, media)).resolves.toEqual(caption);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://api.openai.com/v1/chat/completions', expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer test-openai-key' }),
+        signal: expect.any(AbortSignal),
+      }));
+      expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string).model).toBe('gpt-4.1-mini');
+    });
+
+    it.each([undefined, '', 'sk-proj-'])('uses default copy when the OpenAI key is %p', async (key) => {
+      if (key !== undefined) process.env.OPENAI_API_KEY = key;
+      fetchMock.mockRejectedValueOnce(new Error('Fosta unavailable'));
+
+      await expect(service.generateCaptionWithAI({ ...campaign, hashtags: '#learning' }, {
+        ...media,
+        name: 'Lesson video',
+      })).resolves.toEqual({ title: 'Lesson video', content: 'Lesson video\n\n#learning' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the campaign name when both requests fail and the media title is too short', async () => {
+      process.env.OPENAI_API_KEY = 'test-openai-key';
+      process.env.CAMPAIGN_OPENAI_MODEL = 'custom-model';
+      fetchMock.mockRejectedValue(new Error('Upstream unavailable'));
+
+      await expect(service.generateCaptionWithAI(campaign, { ...media, name: ' x ' })).resolves.toEqual({
+        title: campaign.name,
+        content: `${campaign.name}\n\n`,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string).model).toBe('custom-model');
+    });
+
+    it('uses the default title when the AI and campaign titles are too short', async () => {
+      fetchMock.mockResolvedValueOnce(completion(JSON.stringify({ title: '🎥', content: 'Caption' })));
+
+      await expect(service.generateCaptionWithAI({ ...campaign, name: ' x ' }, media)).resolves.toEqual({
+        title: 'Video chia sẻ',
+        content: 'Caption',
+      });
+    });
+  });
+
   describe('campaign writes', () => {
     it('whitelists create fields and serializes array and schedule values', async () => {
       await service.createCampaign('org', {
@@ -209,6 +307,33 @@ describe('CampaignService', () => {
   });
 
   describe('runCampaign', () => {
+    it.each([
+      ['youtube', 100, { type: 'public', selfDeclaredMadeForKids: 'no', tags: [] }],
+      ['tiktok', 90, {
+        privacy_level: 'PUBLIC_TO_EVERYONE',
+        duet: true,
+        stitch: true,
+        comment: true,
+        autoAddMusic: 'no',
+        video_made_with_ai: false,
+        brand_content_toggle: false,
+        brand_organic_toggle: false,
+        content_posting_method: 'DIRECT_POST',
+      }],
+      ['facebook', 100, { tags: [], subreddit: [] }],
+    ] as const)('builds settings for %s', async (providerIdentifier, maxLength, settings) => {
+      integrations.getIntegrationsList.mockResolvedValue([{ ...integration, providerIdentifier }]);
+      jest.mocked(service.generateCaptionWithAI).mockResolvedValue({ title: 'x'.repeat(120), content: 'Caption' });
+
+      await service.runCampaign('campaign', 'org');
+
+      expect(posts.createPost.mock.calls[0][1].posts[0].settings).toEqual({
+        __type: providerIdentifier,
+        title: 'x'.repeat(maxLength),
+        ...settings,
+      });
+    });
+
     it.each([
       { recycleMedia: true, operation: 'touchMedia', unused: 'deleteMedia' },
       { recycleMedia: false, operation: 'deleteMedia', unused: 'touchMedia' },

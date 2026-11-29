@@ -8,8 +8,8 @@ services:
       FRONTEND_URL: https://${POSTIZ_HOST}
       NEXT_PUBLIC_BACKEND_URL: https://${POSTIZ_HOST}/api
       JWT_SECRET: ${JWT_SECRET}
-      DATABASE_URL: postgresql://neondb_owner:npg_XIk9FK6qiZNT@ep-delicate-hill-a1ayc57p-pooler.ap-southeast-1.aws.neon.tech/postiz?sslmode=require
-      DIRECT_URL: postgresql://neondb_owner:npg_XIk9FK6qiZNT@ep-delicate-hill-a1ayc57p.ap-southeast-1.aws.neon.tech/postiz?sslmode=require
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@postiz-postgres:5432/${DB_NAME}
+      DIRECT_URL: postgresql://${DB_USER}:${DB_PASSWORD}@postiz-postgres:5432/${DB_NAME}
       REDIS_URL: redis://postiz-redis:6379
       BACKEND_INTERNAL_URL: http://127.0.0.1:3000
       TEMPORAL_ADDRESS: temporal:7233
@@ -35,12 +35,13 @@ services:
       FOSTA_API_KEY: ${FOSTA_API_KEY:-}
       FOSTA_AI_MODEL: ${FOSTA_AI_MODEL:-gpt-6-sol}
       FOSTA_AI_VISION_MODEL: ${FOSTA_AI_VISION_MODEL:-gpt-6-luna}
+      FOSTA_AI_IMAGE_MODEL: ${FOSTA_AI_IMAGE_MODEL:-gpt-image-2}
     volumes:
       - postiz-config:/config/
       - postiz-uploads:/uploads/
     depends_on:
-      sync-to-neon:
-        condition: service_completed_successfully
+      postiz-postgres:
+        condition: service_healthy
       postiz-redis:
         condition: service_healthy
       temporal:
@@ -61,16 +62,6 @@ services:
     networks:
       - dokploy-network
       - default
-  sync-to-neon:
-    image: postgres:17-alpine
-    restart: no
-    command: |
-      sh -c "echo 'Syncing all data from local postiz-postgres to Neon...' && pg_dump -h postiz-postgres -U ${DB_USER} -d ${DB_NAME} --data-only --inserts --on-conflict-do-nothing -t '\"Organization\"' -t '\"User\"' -t '\"UserOrganization\"' -t '\"Integration\"' -t '\"Subscription\"' -t '\"Customer\"' -t '\"Media\"' -t '\"Post\"' | psql 'postgres://neondb_owner:npg_XIk9FK6qiZNT@ep-delicate-hill-a1ayc57p.ap-southeast-1.aws.neon.tech/postiz?sslmode=require' && echo 'Sync complete!'"
-    environment:
-      PGPASSWORD: ${DB_PASSWORD}
-    depends_on:
-      postiz-postgres:
-        condition: service_healthy
   postiz-postgres:
     image: postgres:17-alpine
     restart: always

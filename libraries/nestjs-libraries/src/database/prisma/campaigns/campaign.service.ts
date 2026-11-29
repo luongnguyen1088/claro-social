@@ -393,6 +393,23 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     if (!apiKey) throw new Error('FOSTA_API_KEY is required for AI Image Studio');
     const baseUrl = (process.env.FOSTA_AI_URL || 'https://codex.fosta.app/v1').replace(/\/+$/, '');
     const chatUrl = `${baseUrl}/chat/completions`;
+    const visionModel = process.env.FOSTA_AI_VISION_MODEL || 'gpt-6-luna';
+    const briefModel = process.env.FOSTA_AI_BRIEF_MODEL || visionModel;
+    const imageModel = process.env.FOSTA_AI_IMAGE_MODEL || 'gpt-image-2';
+    const models = { briefModel, imageModel, visionModel };
+    const timeStep = async <T>(step: string, run: () => Promise<T>) => {
+      const start = performance.now();
+      try {
+        return await run();
+      } finally {
+        this.logger.log({
+          message: 'AI Image Studio step finished',
+          step,
+          ...models,
+          elapsedMs: Math.round(performance.now() - start),
+        });
+      }
+    };
     let mode = STUDIO_MODES[vietnamWeekday()];
     let reference: ImageBuffer | null = null;
     let skuName: string | undefined;
@@ -414,10 +431,10 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       if (!reference) mode = 'concept_mockup';
     }
 
-    const brief = await this.callChatCompletion(
+    const brief = await timeStep('brief', () => this.callChatCompletion(
       chatUrl,
       apiKey,
-      process.env.FOSTA_AI_MODEL || 'gpt-6-sol',
+      briefModel,
       'You are an art director for a Vietnamese cotton oversize T-shirt & custom DTF printing brand. Return a JSON object with four non-empty strings: conceptTitle, visualType, imagePrompt (detailed English photographic/studio prompt for gpt-image-2; avoid long Vietnamese sentences printed on cloth to prevent typos—use clean illustrations or ultra-short 1-3 word English/A-B labels unless instructed otherwise), captionHint (Vietnamese angle).',
       JSON.stringify({
         campaign: campaign.name,
@@ -432,28 +449,77 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
           .every((field) => typeof field === 'string' && field.trim())) return null;
         return brief;
       }
-    );
+    ));
     if (!brief) throw new Error('AI Image Studio could not generate a creative brief');
 
     let prompt = `${STUDIO_DIRECTIONS[mode]}\n${brief.imagePrompt}`;
     if (reference) {
       prompt += '\nPreserve the exact shirt print and color from the reference. Change the lifestyle scene.';
     }
-    let dataUrl = await this.generateStudioImage(baseUrl, apiKey, prompt, reference);
-    const qa = await this.verifyGeneratedImageWithVision(chatUrl, apiKey, mode, dataUrl);
+    const firstImage = await timeStep('image_attempt_1', () =>
+      this.generateStudioImage(baseUrl, apiKey, prompt, reference, imageModel)
+    );
+    let dataUrl = firstImage;
+    const qa = await timeStep('vision_qa_1', () =>
+      this.verifyGeneratedImageWithVision(chatUrl, apiKey, mode, firstImage, visionModel)
+    );
     if (qa?.pass === false) {
-      dataUrl = await this.generateStudioImage(baseUrl, apiKey, `${prompt}\nCorrect these defects: ${qa.reason}`, reference);
-      const retryQa = await this.verifyGeneratedImageWithVision(chatUrl, apiKey, mode, dataUrl);
-      if (retryQa?.pass === false) throw new Error(`AI Image Studio Vision QA rejected the retry: ${retryQa.reason}`);
+      const retryImage = await timeStep('image_attempt_2', () =>
+        this.generateStudioImage(baseUrl, apiKey, `${prompt}\nCorrect these defects: ${qa.reason}`, reference, imageModel)
+      ).catch((error: unknown) => {
+        this.logger.warn({
+          message: 'AI Image Studio second image attempt failed. Using the first image.',
+          ...models,
+          errorName: error instanceof Error ? error.name : undefined,
+        });
+        return null;
+      });
+      if (retryImage) {
+        const retryQa = await timeStep('vision_qa_2', () =>
+          this.verifyGeneratedImageWithVision(chatUrl, apiKey, mode, retryImage, visionModel)
+        );
+        if (retryQa?.pass === false) throw new Error(`AI Image Studio Vision QA rejected the retry: ${retryQa.reason}`);
+        dataUrl = retryImage;
+      }
     }
 
-    const url = await this.uploadGeneratedDataUrl(dataUrl);
+    const url = await timeStep('upload', () => this.uploadGeneratedDataUrl(dataUrl));
     return { mediaItem: { id: makeId(10), name: brief.conceptTitle, url }, context: { brief, dataUrl } };
   }
 
-  private async generateStudioImage(baseUrl: string, apiKey: string, prompt: string, reference: ImageBuffer | null) {
+  private async generateStudioImage(
+    baseUrl: string,
+    apiKey: string,
+    prompt: string,
+    reference: ImageBuffer | null,
+    model: string
+  ) {
+    try {
+      return await this.requestStudioImage(baseUrl, apiKey, prompt, reference, model);
+    } catch (error) {
+      if (model === 'gpt-image-2' || !error || typeof error !== 'object' ||
+        !('name' in error) || (error.name !== 'TimeoutError' && error.name !== 'AbortError')) {
+        throw error;
+      }
+      this.logger.warn({
+        message: 'AI Image Studio image request timed out or was aborted. Retrying with the default image model.',
+        imageModel: model,
+        retryImageModel: 'gpt-image-2',
+        errorName: error.name,
+      });
+      return this.requestStudioImage(baseUrl, apiKey, prompt, reference, 'gpt-image-2');
+    }
+  }
+
+  private async requestStudioImage(
+    baseUrl: string,
+    apiKey: string,
+    prompt: string,
+    reference: ImageBuffer | null,
+    model: string
+  ) {
     const fields = {
-      model: process.env.FOSTA_AI_IMAGE_MODEL || 'gpt-image-2',
+      model,
       prompt,
       size: '1024x1024',
     };
@@ -472,7 +538,7 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       method: 'POST',
       headers,
       body,
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(150_000),
     });
     if (!response.ok) throw new Error(`AI Image Studio image request failed (HTTP ${response.status})`);
 
@@ -491,12 +557,13 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     chatUrl: string,
     apiKey: string,
     mode: typeof STUDIO_MODES[number],
-    dataUrl: string
+    dataUrl: string,
+    visionModel: string
   ) {
     const result = await this.callChatCompletion(
       chatUrl,
       apiKey,
-      process.env.FOSTA_AI_VISION_MODEL || 'gpt-6-luna',
+      visionModel,
       'Inspect the generated image for visible defects. Return JSON with a boolean pass and a string reason.',
       [
         {

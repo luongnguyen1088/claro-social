@@ -376,6 +376,11 @@ export const CampaignsComponent: FC = () => {
     () => new Map(integrations.map((channel) => [channel.id, channel])),
     [integrations]
   );
+  const selectedChannelCount = integrations.filter(({ id }) =>
+    formData.channels.includes(id)
+  ).length;
+  const allChannelsSelected =
+    integrations.length > 0 && selectedChannelCount === integrations.length;
 
   // Filtering
   const filteredCampaigns = useMemo(() => {
@@ -1159,6 +1164,30 @@ export const CampaignsComponent: FC = () => {
               </label>
               <fieldset>
                 <legend className={fieldLabel}>Kênh phân phối</legend>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    role="status"
+                    className="text-xs text-neutral-600 dark:text-neutral-300"
+                  >
+                    Đã chọn {selectedChannelCount}/{integrations.length} kênh
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!integrations.length}
+                    onClick={() =>
+                      updateForm(
+                        'channels',
+                        allChannelsSelected ? [] : integrations.map(({ id }) => id)
+                      )
+                    }
+                    className={clsx(
+                      pill,
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#ee4d2d] disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700'
+                    )}
+                  >
+                    {allChannelsSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                  </button>
+                </div>
                 <div className="mt-1.5 flex flex-wrap gap-2">
                   {[
                     ...integrations,

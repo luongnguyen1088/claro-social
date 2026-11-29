@@ -519,9 +519,11 @@ describe('CampaignService', () => {
         ...originalEnv,
         FOSTA_API_KEY: 'test-key',
         FOSTA_AI_URL: '',
+        FOSTA_AI_BRIEF_MODEL: '',
         FOSTA_AI_IMAGE_MODEL: '',
         FOSTA_AI_VISION_MODEL: '',
       };
+      jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
       repo.getCampaign.mockResolvedValue(studio);
       fetchMock = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
       uploadSimple.mockResolvedValue(uploadedUrl);
@@ -554,7 +556,7 @@ describe('CampaignService', () => {
         expect(repo.getCampaign).toHaveBeenCalledWith('org', 'source');
         expect(repo.getCampaignMedia.mock.calls).toEqual([['source']]);
         expect(fetchMock.mock.calls[0][0]).toBe(sku.url);
-        expect(jsonRequest(1)).toMatchObject({ model: 'gpt-6-sol' });
+        expect(jsonRequest(1)).toMatchObject({ model: 'gpt-6-luna' });
         expect(JSON.parse(jsonRequest(1).messages[1].content)).toMatchObject({
           mode: 'sku_lifestyle', skuName: sku.name, direction: studio.aiImagePrompt,
         });
@@ -600,6 +602,59 @@ describe('CampaignService', () => {
       });
       expect(repo.getCampaignMedia).not.toHaveBeenCalled();
       expectNoQueueChanges();
+    });
+
+    it.each([
+      ['', '', 'gpt-6-luna'],
+      ['', 'vision-model', 'vision-model'],
+      ['brief-model', 'vision-model', 'brief-model'],
+    ])('resolves the Creative Brief model (%s, %s) to %s', async (briefModel, visionModel, expected) => {
+      process.env.FOSTA_AI_BRIEF_MODEL = briefModel;
+      process.env.FOSTA_AI_VISION_MODEL = visionModel;
+      process.env.FOSTA_AI_MODEL = 'caption-model';
+      fetchMock.mockResolvedValueOnce(completion(brief))
+        .mockResolvedValueOnce(image()).mockResolvedValueOnce(passed());
+
+      await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+
+      expect(jsonRequest(0).model).toBe(expected);
+      expect(jsonRequest(2).model).toBe(visionModel || 'gpt-6-luna');
+    });
+
+    it.each(['TimeoutError', 'AbortError'])('retries a legacy image model after %s', async (errorName) => {
+      process.env.FOSTA_AI_IMAGE_MODEL = 'gpt-image-1.5';
+      fetchMock.mockResolvedValueOnce(completion(brief))
+        .mockRejectedValueOnce(new DOMException('Image request interrupted', errorName))
+        .mockResolvedValueOnce(image()).mockResolvedValueOnce(passed());
+
+      await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+
+      expect(jsonRequest(1).model).toBe('gpt-image-1.5');
+      expect(jsonRequest(2)).toEqual({ ...jsonRequest(1), model: 'gpt-image-2' });
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(expect.objectContaining({
+        imageModel: 'gpt-image-1.5', retryImageModel: 'gpt-image-2', errorName,
+      }));
+      expect(uploadSimple).toHaveBeenCalledWith(dataUrl);
+    });
+
+    it.each([
+      ['request error', new Error('Image service unavailable')],
+      ['timeout', new DOMException('Image request timed out', 'TimeoutError')],
+    ])('uses the first image when the QA correction fails (%s)', async (_scenario, error) => {
+      fetchMock.mockResolvedValueOnce(completion(brief)).mockResolvedValueOnce(image())
+        .mockResolvedValueOnce(completion({ pass: false, reason: 'Correct the misspelled text' }))
+        .mockRejectedValueOnce(error);
+
+      await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+
+      expect(jsonRequest(3).prompt).toContain('Correct the misspelled text');
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(expect.objectContaining({
+        message: expect.stringContaining('Using the first image'),
+      }));
+      expect(uploadSimple).toHaveBeenCalledTimes(1);
+      expect(uploadSimple).toHaveBeenCalledWith(dataUrl);
+      expect(posts.createPost).toHaveBeenCalledTimes(1);
     });
 
     it('retries one QA rejection and records the failed cron run when the retry is rejected', async () => {

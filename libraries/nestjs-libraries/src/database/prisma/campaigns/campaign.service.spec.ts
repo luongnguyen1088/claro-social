@@ -78,6 +78,12 @@ describe('CampaignService', () => {
     const completion = (content: string) => new Response(JSON.stringify({
       choices: [{ message: { content } }],
     }));
+    const imageUrl = 'https://example.com/media.PNG?token=abc#preview';
+    const imageMedia = { ...media, url: imageUrl };
+    const imageResponse = () => new Response(Uint8Array.of(1, 2, 3));
+    const caption = { title: 'Image title', content: 'Image caption' };
+    const requestBody = (callIndex: number) =>
+      JSON.parse(fetchMock.mock.calls[callIndex][1]!.body as string);
 
     beforeEach(() => {
       jest.mocked(service.generateCaptionWithAI).mockRestore();
@@ -86,8 +92,10 @@ describe('CampaignService', () => {
       delete process.env.FOSTA_AI_URL;
       delete process.env.FOSTA_API_KEY;
       delete process.env.FOSTA_AI_MODEL;
+      delete process.env.FOSTA_AI_VISION_MODEL;
       delete process.env.OPENAI_API_KEY;
       delete process.env.CAMPAIGN_OPENAI_MODEL;
+      delete process.env.CAMPAIGN_OPENAI_VISION_MODEL;
     });
 
     afterEach(() => {
@@ -112,8 +120,105 @@ describe('CampaignService', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer sk-fosta-internal' }),
         signal: timeout.mock.results[0].value,
       }));
-      expect(timeout).toHaveBeenCalledWith(20_000);
+      expect(timeout).toHaveBeenCalledWith(45_000);
       expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).model).toBe('gpt-6-sol');
+    });
+
+    it.each([
+      [imageMedia, imageResponse, 'image/png'],
+      [{ ...media, type: 'image', url: 'https://example.com/asset' },
+        () => new Response(Uint8Array.of(1, 2, 3), { headers: { 'content-type': 'image/webp' } }),
+        'image/webp'],
+    ] as const)('sends image media as a data URL to Fosta Vision (%j)', async (item, response, mime) => {
+      const timeout = jest.spyOn(AbortSignal, 'timeout');
+      fetchMock.mockResolvedValueOnce(response()).mockResolvedValueOnce(completion(JSON.stringify(caption)));
+
+      await expect(service.generateCaptionWithAI(campaign, item)).resolves.toEqual(caption);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(timeout).toHaveBeenNthCalledWith(1, 10_000);
+      expect(fetchMock).toHaveBeenNthCalledWith(1, item.url, { signal: timeout.mock.results[0].value });
+      expect(fetchMock.mock.calls[1][0]).toBe('https://codex.fosta.app/v1/chat/completions');
+      expect(requestBody(1).model).toBe('gpt-6-luna');
+      expect(requestBody(1).messages[1]).toEqual({
+        role: 'user',
+        content: [
+          { type: 'text', text: expect.any(String) },
+          { type: 'image_url', image_url: { url: `data:${mime};base64,AQID` } },
+        ],
+      });
+    });
+
+    it.each([
+      ['non-image content type', () => Promise.resolve(new Response('html', { headers: { 'content-type': 'text/html' } }))],
+      ['HTTP error', () => Promise.resolve(new Response(null, { status: 404 }))],
+      ['rejected download', () => Promise.reject(new Error('Download failed'))],
+    ] as const)('uses text-only Fosta after an image download with %s', async (_reason, download) => {
+      fetchMock.mockImplementationOnce(download).mockResolvedValueOnce(completion(JSON.stringify(caption)));
+
+      await expect(service.generateCaptionWithAI(campaign, imageMedia)).resolves.toEqual(caption);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(requestBody(1).model).toBe('gpt-6-sol');
+      expect(requestBody(1).messages[1].content).toEqual(expect.any(String));
+    });
+
+    it.each([true, false])('uses text-only Fosta for an oversized image (content-length present: %s)', async (hasLength) => {
+      const size = 8 * 1024 * 1024 + 1;
+      const response = new Response(null, {
+        headers: hasLength ? { 'content-length': String(size) } : undefined,
+      });
+      const readBody = jest.spyOn(response, 'arrayBuffer').mockResolvedValue(new ArrayBuffer(size));
+      fetchMock.mockResolvedValueOnce(response).mockResolvedValueOnce(completion(JSON.stringify(caption)));
+
+      await expect(service.generateCaptionWithAI(campaign, imageMedia)).resolves.toEqual(caption);
+      expect(readBody).toHaveBeenCalledTimes(hasLength ? 0 : 1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(requestBody(1).model).toBe('gpt-6-sol');
+      expect(requestBody(1).messages[1].content).toEqual(expect.any(String));
+    });
+
+    it('uses OpenAI Vision after Fosta Vision fails', async () => {
+      process.env.OPENAI_API_KEY = 'test-openai-key';
+      process.env.FOSTA_AI_VISION_MODEL = 'custom-fosta-vision';
+      process.env.CAMPAIGN_OPENAI_VISION_MODEL = 'custom-openai-vision';
+      fetchMock.mockResolvedValueOnce(imageResponse())
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(completion(JSON.stringify(caption)));
+
+      await expect(service.generateCaptionWithAI(campaign, imageMedia)).resolves.toEqual(caption);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[2][0]).toBe('https://api.openai.com/v1/chat/completions');
+      expect(requestBody(1).model).toBe('custom-fosta-vision');
+      expect(requestBody(2).model).toBe('custom-openai-vision');
+      expect(requestBody(2).messages[1].content).toEqual(requestBody(1).messages[1].content);
+    });
+
+    it('uses text-only Fosta after Vision fails without an OpenAI key', async () => {
+      fetchMock.mockResolvedValueOnce(imageResponse())
+        .mockResolvedValueOnce(completion('{}'))
+        .mockResolvedValueOnce(completion(JSON.stringify(caption)));
+
+      await expect(service.generateCaptionWithAI(campaign, imageMedia)).resolves.toEqual(caption);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(requestBody(2).model).toBe('gpt-6-sol');
+      expect(requestBody(2).messages[1].content).toEqual(requestBody(1).messages[1].content[0].text);
+    });
+
+    it('uses default copy after trying both Vision providers and then both text providers', async () => {
+      process.env.OPENAI_API_KEY = 'test-openai-key';
+      process.env.CAMPAIGN_OPENAI_MODEL = 'custom-openai-model';
+      fetchMock.mockResolvedValueOnce(imageResponse());
+
+      await expect(service.generateCaptionWithAI(campaign, imageMedia)).resolves.toEqual({
+        title: campaign.name,
+        content: `${campaign.name}\n\n`,
+      });
+      expect(fetchMock.mock.calls.slice(1).map(([url], index) => [url, requestBody(index + 1).model])).toEqual([
+        ['https://codex.fosta.app/v1/chat/completions', 'gpt-6-luna'],
+        ['https://api.openai.com/v1/chat/completions', 'custom-openai-model'],
+        ['https://codex.fosta.app/v1/chat/completions', 'gpt-6-sol'],
+        ['https://api.openai.com/v1/chat/completions', 'custom-openai-model'],
+      ]);
     });
 
     it.each([

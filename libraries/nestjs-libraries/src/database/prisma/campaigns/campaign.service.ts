@@ -14,6 +14,12 @@ const CAMPAIGN_FIELDS = [
 ];
 const DEFAULT_TIMES = ['11:45', '19:45'];
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
+const IMAGE_EXTENSION = /^https?:\/\/[^/?#]+\/[^?#]*\.(png|jpe?g|webp|gif)(?:[?#]|$)/i;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+type ChatUserContent = string | Array<
+  { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+>;
 
 @Injectable()
 export class CampaignService {
@@ -183,7 +189,10 @@ export class CampaignService {
   async generateCaptionWithAI(campaign: any, mediaItem: any): Promise<{ title: string; content: string }> {
     const fostaUrl = process.env.FOSTA_AI_URL || 'https://codex.fosta.app/v1';
     const fostaKey = process.env.FOSTA_API_KEY || 'sk-fosta-internal';
-    const model = process.env.FOSTA_AI_MODEL || 'gpt-6-sol';
+    const fostaModel = process.env.FOSTA_AI_MODEL || 'gpt-6-sol';
+    const fostaVisionModel = process.env.FOSTA_AI_VISION_MODEL || 'gpt-6-luna';
+    const openAIModel = process.env.CAMPAIGN_OPENAI_MODEL || 'gpt-4.1-mini';
+    const openAIVisionModel = process.env.CAMPAIGN_OPENAI_VISION_MODEL || openAIModel;
 
     const systemPrompt = `Bạn là Giám đốc Sáng tạo Nội dung Đa kênh (Social Growth Expert).
 Nhiệm vụ: Viết bài đăng hấp dẫn theo tiêu chuẩn từng mạng xã hội cho chiến dịch "${campaign.name}".
@@ -203,23 +212,40 @@ Trả về định dạng JSON:
     const userPrompt = `Media cần đăng: "${mediaItem?.name || 'Video bài học giá trị'}"
 Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia sẻ kiến thức bổ ích'}"`;
 
-    let caption = await this.callChatCompletion(
-      `${fostaUrl.replace(/\/+$/, '')}/chat/completions`,
-      fostaKey,
-      model,
-      systemPrompt,
-      userPrompt
-    );
-
     const openAIKey = process.env.OPENAI_API_KEY?.trim();
-    if (!caption && openAIKey && openAIKey !== 'sk-proj-') {
-      caption = await this.callChatCompletion(
+    const fostaEndpoint = `${fostaUrl.replace(/\/+$/, '')}/chat/completions`;
+    const requestCaption = async (userContent: ChatUserContent, fostaModel: string, openAIModel: string) => {
+      const caption = await this.callChatCompletion(fostaEndpoint, fostaKey, fostaModel, systemPrompt, userContent);
+      if (caption || !openAIKey || openAIKey === 'sk-proj-') return caption;
+
+      return this.callChatCompletion(
         'https://api.openai.com/v1/chat/completions',
         openAIKey,
-        process.env.CAMPAIGN_OPENAI_MODEL || 'gpt-4.1-mini',
+        openAIModel,
         systemPrompt,
-        userPrompt
+        userContent
       );
+    };
+
+    const mediaUrl = mediaItem?.url;
+    let caption = null;
+    if (typeof mediaUrl === 'string' && /^https?:\/\//i.test(mediaUrl) &&
+        (mediaItem?.type === 'image' || IMAGE_EXTENSION.test(mediaUrl))) {
+      const dataUrl = await this.loadImageAsDataUrl(mediaUrl);
+      if (dataUrl) {
+        caption = await requestCaption(
+          [
+            { type: 'text', text: userPrompt },
+            { type: 'image_url', image_url: { url: dataUrl } },
+          ],
+          fostaVisionModel,
+          openAIVisionModel
+        );
+      }
+    }
+
+    if (!caption) {
+      caption = await requestCaption(userPrompt, fostaModel, openAIModel);
     }
 
     const campaignTitle = this.safeTitle(campaign.name, 100);
@@ -230,17 +256,39 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     return { title, content: caption?.content ?? `${title}\n\n${campaign.hashtags || ''}` };
   }
 
+  private async loadImageAsDataUrl(url: string): Promise<string | null> {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) return null;
+
+      const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      if (contentType !== undefined && !contentType.startsWith('image/')) return null;
+
+      const contentLength = response.headers.get('content-length');
+      if (contentLength !== null && Number(contentLength) > MAX_IMAGE_BYTES) return null;
+
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return null;
+
+      const extension = IMAGE_EXTENSION.exec(url)?.[1].toLowerCase();
+      const mime = contentType ?? `image/${!extension || extension === 'jpg' ? 'jpeg' : extension}`;
+      return `data:${mime};base64,${Buffer.from(buffer).toString('base64')}`;
+    } catch {
+      return null;
+    }
+  }
+
   private async callChatCompletion(
     url: string,
     apiKey: string,
     model: string,
     systemPrompt: string,
-    userPrompt: string
+    userContent: ChatUserContent
   ): Promise<{ title: string; content: string } | null> {
     try {
       const response = await fetch(url, {
         method: 'POST',
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(45_000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -250,7 +298,7 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
+            { role: 'user', content: userContent },
           ],
         }),
       });

@@ -31,6 +31,10 @@ services:
       YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET}
       TIKTOK_CLIENT_ID: ${TIKTOK_CLIENT_ID}
       TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET}
+      FOSTA_AI_URL: ${FOSTA_AI_URL:-https://codex.fosta.app/v1}
+      FOSTA_API_KEY: ${FOSTA_API_KEY:-}
+      FOSTA_AI_MODEL: ${FOSTA_AI_MODEL:-gpt-6-sol}
+      FOSTA_AI_VISION_MODEL: ${FOSTA_AI_VISION_MODEL:-gpt-6-luna}
     volumes:
       - postiz-config:/config/
       - postiz-uploads:/uploads/

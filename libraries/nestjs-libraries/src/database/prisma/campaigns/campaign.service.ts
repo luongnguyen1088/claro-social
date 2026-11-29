@@ -1,8 +1,12 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { isIP } from 'node:net';
 import { CampaignRepository } from './campaign.repository';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
+import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
+import { isBlockedIp } from '@gitroom/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import type { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import type { AllProvidersSettings } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/all.providers.settings';
 
@@ -11,11 +15,38 @@ const CAMPAIGN_FIELDS = [
   'channels', 'publishMode', 'isActive', 'recycleMedia', 'brandVoice',
   'language', 'hashtags', 'ctaStyle', 'contentLength', 'forbiddenWords',
   'platformRules', 'copywritingFramework',
+  'mediaSource', 'aiImagePrompt', 'sourceCampaignId',
 ];
 const DEFAULT_TIMES = ['11:45', '19:45'];
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const IMAGE_EXTENSION = /^https?:\/\/[^/?#]+\/[^?#]*\.(png|jpe?g|webp|gif)(?:[?#]|$)/i;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const STUDIO_MODES = [
+  'poll_or_quote', 'poll_or_quote', 'sku_lifestyle', 'poll_or_quote',
+  'concept_mockup', 'poll_or_quote', 'sku_lifestyle',
+] as const;
+const STUDIO_DIRECTIONS = {
+  sku_lifestyle: 'Style the reference cotton oversized T-shirt in a lifestyle scene.',
+  concept_mockup: 'Design a cotton oversized T-shirt concept mockup.',
+  poll_or_quote: 'Design a social poll or quote graphic about the campaign theme with minimal, legible text.',
+};
+
+type ImageBuffer = { buffer: Buffer; mime: string; dataUrl: string };
+type StudioBrief = {
+  conceptTitle: string;
+  visualType: string;
+  imagePrompt: string;
+  captionHint: string;
+};
+
+function vietnamWeekday(date = new Date()) {
+  return new Date(date.getTime() + 7 * 3600 * 1000).getUTCDay();
+}
+
+function isHttpImage(media: { url?: unknown; type?: string }) {
+  return typeof media.url === 'string' && /^https?:\/\//i.test(media.url) &&
+    (media.type === 'image' || IMAGE_EXTENSION.test(media.url));
+}
 
 type ChatUserContent = string | Array<
   { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
@@ -186,7 +217,11 @@ export class CampaignService {
     return new Date(fromDate.getTime() + 2 * 3600 * 1000);
   }
 
-  async generateCaptionWithAI(campaign: any, mediaItem: any): Promise<{ title: string; content: string }> {
+  async generateCaptionWithAI(
+    campaign: any,
+    mediaItem: any,
+    studio?: { brief: StudioBrief; dataUrl: string }
+  ): Promise<{ title: string; content: string }> {
     const fostaUrl = process.env.FOSTA_AI_URL || 'https://codex.fosta.app/v1';
     const fostaKey = process.env.FOSTA_API_KEY || 'sk-fosta-internal';
     const fostaModel = process.env.FOSTA_AI_MODEL || 'gpt-6-sol';
@@ -209,13 +244,16 @@ Trả về định dạng JSON:
   "content": "Nội dung bài viết hoàn chỉnh kèm emoji và hashtags"
 }`;
 
-    const userPrompt = `Media cần đăng: "${mediaItem?.name || 'Video bài học giá trị'}"
+    const mediaPrompt = `Media cần đăng: "${mediaItem?.name || 'Video bài học giá trị'}"
 Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia sẻ kiến thức bổ ích'}"`;
 
+    const userPrompt = studio
+      ? `${mediaPrompt}\nVisual type: ${studio.brief.visualType}\nCreative angle: ${studio.brief.captionHint}`
+      : mediaPrompt;
     const openAIKey = process.env.OPENAI_API_KEY?.trim();
     const fostaEndpoint = `${fostaUrl.replace(/\/+$/, '')}/chat/completions`;
     const requestCaption = async (userContent: ChatUserContent, fostaModel: string, openAIModel: string) => {
-      const caption = await this.callChatCompletion(fostaEndpoint, fostaKey, fostaModel, systemPrompt, userContent);
+      const caption = await this.callChatCompletion(fostaEndpoint, fostaKey, fostaModel, systemPrompt, userContent, this.parseCaption);
       if (caption || !openAIKey || openAIKey === 'sk-proj-') return caption;
 
       return this.callChatCompletion(
@@ -223,25 +261,23 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
         openAIKey,
         openAIModel,
         systemPrompt,
-        userContent
+        userContent,
+        this.parseCaption
       );
     };
 
-    const mediaUrl = mediaItem?.url;
     let caption = null;
-    if (typeof mediaUrl === 'string' && /^https?:\/\//i.test(mediaUrl) &&
-        (mediaItem?.type === 'image' || IMAGE_EXTENSION.test(mediaUrl))) {
-      const dataUrl = await this.loadImageAsDataUrl(mediaUrl);
-      if (dataUrl) {
-        caption = await requestCaption(
-          [
-            { type: 'text', text: userPrompt },
-            { type: 'image_url', image_url: { url: dataUrl } },
-          ],
-          fostaVisionModel,
-          openAIVisionModel
-        );
-      }
+    const dataUrl = studio?.dataUrl ??
+      (isHttpImage(mediaItem ?? {}) ? await this.loadImageAsDataUrl(mediaItem.url) : null);
+    if (dataUrl) {
+      caption = await requestCaption(
+        [
+          { type: 'text', text: userPrompt },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ],
+        fostaVisionModel,
+        openAIVisionModel
+      );
     }
 
     if (!caption) {
@@ -257,8 +293,22 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
   }
 
   private async loadImageAsDataUrl(url: string): Promise<string | null> {
+    return (await this.fetchImageBuffer(url))?.dataUrl ?? null;
+  }
+
+  private async fetchImageBuffer(url: string, protectDownload = false): Promise<ImageBuffer | null> {
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (!/^https?:\/\//i.test(url)) return null;
+      const dispatcher = protectDownload ? getSsrfSafeDispatcher() : undefined;
+      if (dispatcher) {
+        const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+        if (isIP(host) && isBlockedIp(host)) return null;
+      }
+      const options = {
+        signal: AbortSignal.timeout(10_000),
+        ...(dispatcher && { dispatcher, redirect: 'error' as const }),
+      };
+      const response = await fetch(url, options);
       if (!response.ok) return null;
 
       const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
@@ -267,24 +317,32 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       const contentLength = response.headers.get('content-length');
       if (contentLength !== null && Number(contentLength) > MAX_IMAGE_BYTES) return null;
 
-      const buffer = await response.arrayBuffer();
+      const buffer = Buffer.from(await response.arrayBuffer());
       if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) return null;
 
       const extension = IMAGE_EXTENSION.exec(url)?.[1].toLowerCase();
       const mime = contentType ?? `image/${!extension || extension === 'jpg' ? 'jpeg' : extension}`;
-      return `data:${mime};base64,${Buffer.from(buffer).toString('base64')}`;
+      return { buffer, mime, dataUrl: `data:${mime};base64,${buffer.toString('base64')}` };
     } catch {
       return null;
     }
   }
 
-  private async callChatCompletion(
+  private parseCaption(value: unknown) {
+    const caption = value as { title?: unknown; content?: unknown } | null;
+    if (typeof caption?.title !== 'string' || !caption.title.trim() ||
+        typeof caption.content !== 'string' || !caption.content.trim()) return null;
+    return { title: caption.title, content: caption.content };
+  }
+
+  private async callChatCompletion<T>(
     url: string,
     apiKey: string,
     model: string,
     systemPrompt: string,
-    userContent: ChatUserContent
-  ): Promise<{ title: string; content: string } | null> {
+    userContent: ChatUserContent,
+    parse: (value: unknown) => T | null
+  ): Promise<T | null> {
     try {
       const response = await fetch(url, {
         method: 'POST',
@@ -309,14 +367,7 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       const message = data?.choices?.[0]?.message?.content;
       if (typeof message !== 'string' || !message.trim()) return null;
 
-      const caption = JSON.parse(message);
-      if (
-        typeof caption?.title !== 'string' || !caption.title.trim() ||
-        typeof caption.content !== 'string' || !caption.content.trim()
-      ) {
-        return null;
-      }
-      return { title: caption.title, content: caption.content };
+      return parse(JSON.parse(message));
     } catch {
       return null;
     }
@@ -326,6 +377,145 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
     const normalized = (title ?? '').replace(/\s+/g, ' ').trim();
     const truncated = normalized.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
     return [...truncated].length >= 2 ? truncated : fallback;
+  }
+
+  protected uploadGeneratedDataUrl(dataUrl: string): Promise<string> {
+    return UploadFactory.createStorage().uploadSimple(dataUrl);
+  }
+
+  private async generateStudioMedia(campaign: {
+    organizationId: string;
+    name: string;
+    aiImagePrompt?: string | null;
+    sourceCampaignId?: string | null;
+  }) {
+    const apiKey = process.env.FOSTA_API_KEY?.trim();
+    if (!apiKey) throw new Error('FOSTA_API_KEY is required for AI Image Studio');
+    const baseUrl = (process.env.FOSTA_AI_URL || 'https://codex.fosta.app/v1').replace(/\/+$/, '');
+    const chatUrl = `${baseUrl}/chat/completions`;
+    let mode = STUDIO_MODES[vietnamWeekday()];
+    let reference: ImageBuffer | null = null;
+    let skuName: string | undefined;
+    if (mode === 'sku_lifestyle') {
+      const { sourceCampaignId } = campaign;
+      if (sourceCampaignId && await this._campaignRepo.getCampaign(campaign.organizationId, sourceCampaignId)) {
+        const items = await this._campaignRepo.getCampaignMedia(sourceCampaignId);
+        const images = items.filter(isHttpImage);
+        const start = Math.floor(Math.random() * images.length);
+        for (let offset = 0; offset < images.length; offset++) {
+          const item = images[(start + offset) % images.length];
+          reference = await this.fetchImageBuffer(item.url, true);
+          if (reference) {
+            skuName = item.name ?? undefined;
+            break;
+          }
+        }
+      }
+      if (!reference) mode = 'concept_mockup';
+    }
+
+    const brief = await this.callChatCompletion(
+      chatUrl,
+      apiKey,
+      process.env.FOSTA_AI_MODEL || 'gpt-6-sol',
+      'You are an art director for a Vietnamese cotton oversize T-shirt & custom DTF printing brand. Return a JSON object with four non-empty strings: conceptTitle, visualType, imagePrompt (detailed English photographic/studio prompt for gpt-image-2; avoid long Vietnamese sentences printed on cloth to prevent typos—use clean illustrations or ultra-short 1-3 word English/A-B labels unless instructed otherwise), captionHint (Vietnamese angle).',
+      JSON.stringify({
+        campaign: campaign.name,
+        direction: campaign.aiImagePrompt,
+        mode,
+        visualDirection: STUDIO_DIRECTIONS[mode],
+        skuName,
+      }),
+      (value) => {
+        const brief = value as StudioBrief | null;
+        if (!brief || ![brief.conceptTitle, brief.visualType, brief.imagePrompt, brief.captionHint]
+          .every((field) => typeof field === 'string' && field.trim())) return null;
+        return brief;
+      }
+    );
+    if (!brief) throw new Error('AI Image Studio could not generate a creative brief');
+
+    let prompt = `${STUDIO_DIRECTIONS[mode]}\n${brief.imagePrompt}`;
+    if (reference) {
+      prompt += '\nPreserve the exact shirt print and color from the reference. Change the lifestyle scene.';
+    }
+    let dataUrl = await this.generateStudioImage(baseUrl, apiKey, prompt, reference);
+    const qa = await this.verifyGeneratedImageWithVision(chatUrl, apiKey, mode, dataUrl);
+    if (qa?.pass === false) {
+      dataUrl = await this.generateStudioImage(baseUrl, apiKey, `${prompt}\nCorrect these defects: ${qa.reason}`, reference);
+      const retryQa = await this.verifyGeneratedImageWithVision(chatUrl, apiKey, mode, dataUrl);
+      if (retryQa?.pass === false) throw new Error(`AI Image Studio Vision QA rejected the retry: ${retryQa.reason}`);
+    }
+
+    const url = await this.uploadGeneratedDataUrl(dataUrl);
+    return { mediaItem: { id: makeId(10), name: brief.conceptTitle, url }, context: { brief, dataUrl } };
+  }
+
+  private async generateStudioImage(baseUrl: string, apiKey: string, prompt: string, reference: ImageBuffer | null) {
+    const fields = {
+      model: process.env.FOSTA_AI_IMAGE_MODEL || 'gpt-image-2',
+      prompt,
+      size: '1024x1024',
+    };
+    const headers: Record<string, string> = { Authorization: `Bearer ${apiKey}` };
+    let body: string | FormData;
+    if (reference) {
+      body = new FormData();
+      for (const [name, value] of Object.entries(fields)) body.set(name, value);
+      body.set('image', new Blob([new Uint8Array(reference.buffer)], { type: reference.mime }),
+        `sku.${reference.mime.split('/')[1]}`);
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(fields);
+    }
+    const response = await fetch(`${baseUrl}/images/${reference ? 'edits' : 'generations'}`, {
+      method: 'POST',
+      headers,
+      body,
+      signal: AbortSignal.timeout(90_000),
+    });
+    if (!response.ok) throw new Error(`AI Image Studio image request failed (HTTP ${response.status})`);
+
+    const result = (await response.json())?.data?.[0];
+    if (typeof result?.b64_json === 'string' && Buffer.from(result.b64_json, 'base64').length > 0) {
+      return `data:image/png;base64,${result.b64_json}`;
+    }
+    if (typeof result?.url === 'string') {
+      const image = await this.fetchImageBuffer(result.url, true);
+      if (image) return image.dataUrl;
+    }
+    throw new Error('AI Image Studio returned no usable image');
+  }
+
+  private async verifyGeneratedImageWithVision(
+    chatUrl: string,
+    apiKey: string,
+    mode: typeof STUDIO_MODES[number],
+    dataUrl: string
+  ) {
+    const result = await this.callChatCompletion(
+      chatUrl,
+      apiKey,
+      process.env.FOSTA_AI_VISION_MODEL || 'gpt-6-luna',
+      'Inspect the generated image for visible defects. Return JSON with a boolean pass and a string reason.',
+      [
+        {
+          type: 'text',
+          text: `Expected visual: ${STUDIO_DIRECTIONS[mode]} Reject garbled or misspelled text and deformed fingers or faces. For apparel visuals, reject visibly broken garments or the wrong garment type.`,
+        },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ],
+      (value) => {
+        const qa = value as { pass?: unknown; reason?: unknown } | null;
+        if (typeof qa?.pass !== 'boolean') return null;
+        return {
+          pass: qa.pass,
+          reason: typeof qa.reason === 'string' && qa.reason.trim() ? qa.reason : 'Fix visible image defects.',
+        };
+      }
+    );
+    if (!result) this.logger.warn('AI Image Studio Vision QA returned no usable decision. Continuing with the generated image.');
+    return result;
   }
 
   private buildProviderSettings(providerIdentifier: string, title: string): AllProvidersSettings {
@@ -364,19 +554,23 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
 
   async runCampaign(campaignId: string, orgId: string) {
     const campaign = await this.requireCampaign(orgId, campaignId);
+    const aiStudio = campaign.mediaSource === 'ai_studio';
 
-    let mediaList = await this._campaignRepo.getCampaignMedia(campaignId);
-    if (mediaList.length === 0 && campaign.recycleMedia) {
-      await this._campaignRepo.recycleMediaFromOriginal(campaignId);
-      mediaList = await this._campaignRepo.getCampaignMedia(campaignId);
+    let currentMedia: { id: string; name?: string | null; url: string };
+    if (!aiStudio) {
+      let mediaList = await this._campaignRepo.getCampaignMedia(campaignId);
+      if (mediaList.length === 0 && campaign.recycleMedia) {
+        await this._campaignRepo.recycleMediaFromOriginal(campaignId);
+        mediaList = await this._campaignRepo.getCampaignMedia(campaignId);
+      }
+
+      if (mediaList.length === 0) {
+        this.logger.warn(`Campaign ${campaign.name} has no media in queue.`);
+        return { success: false, reason: 'EMPTY_MEDIA' };
+      }
+      currentMedia = mediaList[0];
     }
 
-    if (mediaList.length === 0) {
-      this.logger.warn(`Campaign ${campaign.name} has no media in queue.`);
-      return { success: false, reason: 'EMPTY_MEDIA' };
-    }
-
-    const currentMedia = mediaList[0];
     // Parse target channels (Integration IDs)
     const channelIds = this.parseArray(campaign.channels) ?? [];
     const integrations = await this._integrationService.getIntegrationsList(campaign.organizationId);
@@ -389,7 +583,21 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       return { success: false, reason: 'NO_CHANNELS' };
     }
 
-    const generated = await this.generateCaptionWithAI(campaign, currentMedia);
+    const studio = aiStudio ? await this.generateStudioMedia(campaign).catch(async (error: unknown) => {
+      try {
+        await this._campaignRepo.createRun(campaign.id, {
+          status: 'failed',
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      } catch {
+        this.logger.error(`Could not record failed AI Image Studio run for campaign ${campaign.id}`);
+      }
+      throw error;
+    }) : undefined;
+    currentMedia = studio?.mediaItem ?? currentMedia!;
+    const generated = studio
+      ? await this.generateCaptionWithAI(campaign, currentMedia, studio.context)
+      : await this.generateCaptionWithAI(campaign, currentMedia);
     // Schedule or publish through Postiz PostsService
     const postDate = new Date().toISOString();
     const isApproval = campaign.publishMode === 'approval';
@@ -438,10 +646,12 @@ Prompt định hướng của chiến dịch: "${campaign.notePrompt || 'Chia s�
       publishedAt: isApproval ? null : new Date(),
     });
 
-    if (campaign.recycleMedia) {
-      await this._campaignRepo.touchMedia(campaign.id, currentMedia.id);
-    } else {
-      await this._campaignRepo.deleteMedia(campaign.id, currentMedia.id);
+    if (!aiStudio) {
+      if (campaign.recycleMedia) {
+        await this._campaignRepo.touchMedia(campaign.id, currentMedia.id);
+      } else {
+        await this._campaignRepo.deleteMedia(campaign.id, currentMedia.id);
+      }
     }
 
     const nextRun = this.nextRunForCampaign(campaign);

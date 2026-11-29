@@ -148,6 +148,8 @@ interface MediaClip {
   url: string;
 }
 
+type MediaSource = 'queue' | 'ai_studio';
+
 interface Campaign {
   id: string;
   name: string;
@@ -159,12 +161,25 @@ interface Campaign {
   channels?: unknown;
   nextRunAt?: string | null;
   recycleMedia?: boolean;
+  mediaSource?: MediaSource;
+  aiImagePrompt?: string | null;
+  sourceCampaignId?: string | null;
   publishMode?: string;
   brandVoice?: string;
   hashtags?: string;
   copywritingFramework?: string;
   _count?: { media: number };
   media?: MediaClip[];
+}
+
+const defaultImageSettings = {
+  mediaSource: 'queue' as MediaSource,
+  aiImagePrompt: '',
+  sourceCampaignId: '',
+};
+
+function isMissingMedia(campaign: Campaign) {
+  return campaign.mediaSource !== 'ai_studio' && !campaign._count?.media;
 }
 
 function channelLabel(channel: Integration) {
@@ -269,6 +284,7 @@ export const CampaignsComponent: FC = () => {
 
   // Form states
   const [formData, setFormData] = useState({
+    ...defaultImageSettings,
     name: '',
     notePrompt: '',
     postingTimes: '11:45, 19:45',
@@ -349,7 +365,7 @@ export const CampaignsComponent: FC = () => {
       active,
       paused: total - active,
       totalMedia,
-      missingMedia: campaigns.filter((c: Campaign) => !c._count?.media).length,
+      missingMedia: campaigns.filter(isMissingMedia).length,
       nextRunText: earliestNext
         ? vietnamDateTime.format(earliestNext)
         : 'Chưa có lịch',
@@ -373,7 +389,7 @@ export const CampaignsComponent: FC = () => {
 
       if (statusFilter === 'active') return c.isActive;
       if (statusFilter === 'inactive') return !c.isActive;
-      if (statusFilter === 'no_media') return !c._count?.media;
+      if (statusFilter === 'no_media') return isMissingMedia(c);
       return true;
     });
   }, [campaigns, searchQuery, statusFilter]);
@@ -429,7 +445,9 @@ export const CampaignsComponent: FC = () => {
   };
 
   const openCreateModal = () => {
+    setSelectedCampaign(null);
     setFormData({
+      ...defaultImageSettings,
       name: '',
       notePrompt: '',
       postingTimes: '11:45, 19:45',
@@ -461,6 +479,10 @@ export const CampaignsComponent: FC = () => {
       postingTimes: times.join(', '),
       scheduleDays: days,
       recycleMedia: c.recycleMedia ?? true,
+      mediaSource: c.mediaSource ?? defaultImageSettings.mediaSource,
+      aiImagePrompt: c.aiImagePrompt ?? defaultImageSettings.aiImagePrompt,
+      sourceCampaignId:
+        c.sourceCampaignId ?? defaultImageSettings.sourceCampaignId,
       publishMode: c.publishMode || 'auto',
       brandVoice: c.brandVoice || 'Chuyên nghiệp, lôi cuốn, dễ hiểu',
       hashtags: c.hashtags || '#claro #learning #trending',
@@ -483,6 +505,7 @@ export const CampaignsComponent: FC = () => {
       .filter(Boolean);
     const payload = {
       ...formData,
+      sourceCampaignId: formData.sourceCampaignId || null,
       postingTimes: timesArr,
       scheduleDays: formData.scheduleDays,
       channels: formData.channels,
@@ -627,6 +650,11 @@ export const CampaignsComponent: FC = () => {
       ? ids.map((id) => channelsById.get(id) || { id })
       : integrations;
     const mediaCount = campaign._count?.media || 0;
+    const sourceCampaign = campaign.sourceCampaignId
+      ? campaigns.find(
+          (c) => c.id !== campaign.id && c.id === campaign.sourceCampaignId
+        )
+      : undefined;
     const nextRun = campaign.nextRunAt ? Date.parse(campaign.nextRunAt) : NaN;
     const scheduled = campaign.isActive && Number.isFinite(nextRun);
     const framework = frameworks.find(
@@ -766,7 +794,18 @@ export const CampaignsComponent: FC = () => {
           </span>
         </div>
       ),
-      media: (
+      media: campaign.mediaSource === 'ai_studio' ? (
+        <div className="space-y-1">
+          <span className="inline-flex rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800">
+            AI Studio · Tự sinh ảnh
+          </span>
+          {sourceCampaign && (
+            <p className="text-xs text-neutral-600">
+              Mẫu SKU: {sourceCampaign.name}
+            </p>
+          )}
+        </div>
+      ) : (
         <button
           type="button"
           onClick={() => openMediaModal(campaign)}
@@ -1349,17 +1388,109 @@ export const CampaignsComponent: FC = () => {
                   ))}
                 </div>
               </fieldset>
-              <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-neutral-700">
-                <input
-                  type="checkbox"
-                  checked={formData.recycleMedia}
-                  onChange={(event) =>
-                    updateForm('recycleMedia', event.target.checked)
-                  }
-                  className="size-4 accent-[#ee4d2d]"
-                />{' '}
-                Tự động tái sinh Evergreen Media khi cạn kho
-              </label>
+            </section>
+
+            <section className={formSection} aria-labelledby="campaign-media-source">
+              <h3 id="campaign-media-source" className="text-sm font-extrabold">
+                5. Nguồn hình ảnh
+              </h3>
+              <fieldset>
+                <legend className="sr-only">Nguồn hình ảnh</legend>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ['queue', 'Kho media thủ công'],
+                      ['ai_studio', 'AI Tự Sinh Ảnh (Studio)'],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <label
+                      key={value}
+                      className={clsx(
+                        pill,
+                        'cursor-pointer',
+                        formData.mediaSource === value && selectedPill
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="campaign-media-source"
+                        value={value}
+                        checked={formData.mediaSource === value}
+                        onChange={() => updateForm('mediaSource', value)}
+                        className="size-3.5 accent-[#ee4d2d]"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              {formData.mediaSource === 'ai_studio' ? (
+                <>
+                  <label className="block space-y-1.5">
+                    <span className={fieldLabel}>
+                      Chiến dịch lấy ảnh SKU mẫu (T3 &amp; T7)
+                    </span>
+                    <select
+                      className={field}
+                      value={formData.sourceCampaignId}
+                      onChange={(event) =>
+                        updateForm('sourceCampaignId', event.target.value)
+                      }
+                    >
+                      <option value="">Không chọn — AI tự thiết kế 100%</option>
+                      {campaigns
+                        .filter((c) => c.id !== selectedCampaign?.id)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c._count?.media || 0} ảnh)
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1.5">
+                    <span className={fieldLabel}>
+                      Định hướng sáng tạo hình ảnh AI
+                    </span>
+                    <textarea
+                      className={field}
+                      rows={3}
+                      value={formData.aiImagePrompt}
+                      onChange={(event) =>
+                        updateForm('aiImagePrompt', event.target.value)
+                      }
+                      aria-describedby="campaign-image-rotation"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className={pill}
+                    onClick={() =>
+                      updateForm(
+                        'aiImagePrompt',
+                        'Tạo ảnh sản phẩm Claro và áo Custom DTF theo chủ đề Giáng sinh. Giữ nguyên chi tiết sản phẩm từ ảnh SKU mẫu, dùng ánh sáng ấm và phông nền lễ hội với điểm nhấn đỏ, xanh lá và vàng.'
+                      )
+                    }
+                  >
+                    Mẫu Claro Noel &amp; Custom DTF
+                  </button>
+                  <p id="campaign-image-rotation" className="text-xs text-neutral-600">
+                    T3/T7 đổi bối cảnh từ SKU mẫu, T5 dùng concept mới, CN làm
+                    Poll A/B hoặc Quote.
+                  </p>
+                </>
+              ) : (
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-neutral-700">
+                  <input
+                    type="checkbox"
+                    checked={formData.recycleMedia}
+                    onChange={(event) =>
+                      updateForm('recycleMedia', event.target.checked)
+                    }
+                    className="size-4 accent-[#ee4d2d]"
+                  />
+                  Tự động tái sinh Evergreen Media khi cạn kho
+                </label>
+              )}
             </section>
 
             <div className="flex flex-wrap justify-end gap-2 border-t border-neutral-200 pt-4">

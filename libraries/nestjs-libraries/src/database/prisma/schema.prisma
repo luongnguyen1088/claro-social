@@ -709,6 +709,9 @@ model AutoPostCampaign {
   publishMode           String                  @default("auto")
   isActive              Boolean                 @default(true)
   recycleMedia          Boolean                 @default(false) @map("recycle_media")
+  mediaSource           String                  @default("queue") @map("media_source")
+  aiImagePrompt         String?                 @db.Text @map("ai_image_prompt")
+  sourceCampaignId      String?                 @map("source_campaign_id")
   brandVoice            String?                 @db.Text
   language              String?                 @default("vi")
   hashtags              String?                 @db.Text

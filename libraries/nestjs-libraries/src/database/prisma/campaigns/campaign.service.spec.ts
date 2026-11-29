@@ -3,10 +3,14 @@ import type { CampaignRepository } from './campaign.repository';
 import type { IntegrationService } from '../integrations/integration.service';
 import type { PostsService } from '../posts/posts.service';
 import { CampaignService } from './campaign.service';
+import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 
 jest.mock('./campaign.repository', () => ({ CampaignRepository: jest.fn() }));
 jest.mock('@gitroom/nestjs-libraries/database/prisma/posts/posts.service', () => ({ PostsService: jest.fn() }));
 jest.mock('@gitroom/nestjs-libraries/database/prisma/integrations/integration.service', () => ({ IntegrationService: jest.fn() }));
+jest.mock('@gitroom/nestjs-libraries/upload/upload.factory', () => ({
+  UploadFactory: { createStorage: jest.fn() },
+}));
 
 describe('CampaignService', () => {
   const now = new Date('2026-11-30T02:00:00Z'); // Monday, 09:00 in Vietnam
@@ -471,6 +475,193 @@ describe('CampaignService', () => {
       expect(posts.createPost).not.toHaveBeenCalled();
       expect(repo.deleteMedia).not.toHaveBeenCalled();
       expect(repo.touchMedia).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('AI Image Studio', () => {
+    const originalEnv = process.env;
+    const studio = {
+      ...campaign,
+      mediaSource: 'ai_studio',
+      aiImagePrompt: 'Retro typography',
+      sourceCampaignId: 'source',
+      recycleMedia: true,
+    };
+    const brief = {
+      conceptTitle: 'Weekend tee',
+      visualType: 'Apparel',
+      imagePrompt: 'Soft daylight',
+      captionHint: 'Ask how readers would style it',
+    };
+    const imageData = 'iVBORw0KGgo=';
+    const dataUrl = `data:image/png;base64,${imageData}`;
+    const uploadedUrl = 'https://example.com/generated.png';
+    const fosta = 'https://codex.fosta.app/v1';
+    const completion = (value: unknown) =>
+      Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+    const image = () => Response.json({ data: [{ b64_json: imageData }] });
+    const passed = () => completion({ pass: true, reason: '' });
+    const uploadSimple = jest.fn();
+    let fetchMock: jest.SpiedFunction<typeof fetch>;
+
+    function jsonRequest(index: number) {
+      return JSON.parse(fetchMock.mock.calls[index][1]!.body as string);
+    }
+
+    function expectNoQueueChanges() {
+      expect(repo.recycleMediaFromOriginal).not.toHaveBeenCalled();
+      expect(repo.touchMedia).not.toHaveBeenCalled();
+      expect(repo.deleteMedia).not.toHaveBeenCalled();
+    }
+
+    beforeEach(() => {
+      process.env = {
+        ...originalEnv,
+        FOSTA_API_KEY: 'test-key',
+        FOSTA_AI_URL: '',
+        FOSTA_AI_IMAGE_MODEL: '',
+        FOSTA_AI_VISION_MODEL: '',
+      };
+      repo.getCampaign.mockResolvedValue(studio);
+      fetchMock = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
+      uploadSimple.mockResolvedValue(uploadedUrl);
+      jest.mocked(UploadFactory.createStorage).mockReturnValue(
+        { uploadSimple } as ReturnType<typeof UploadFactory.createStorage>
+      );
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+    });
+
+    it.each(['2026-11-30T18:00:00Z', '2026-12-04T18:00:00Z'])(
+      'edits a source SKU on Vietnam Tuesday or Saturday (%s UTC)',
+      async (date) => {
+        jest.setSystemTime(new Date(date));
+        repo.getCampaign.mockResolvedValueOnce(studio).mockResolvedValueOnce({ id: 'source' });
+        const sku = { id: 'sku', name: 'Retro Tee', url: 'https://example.com/sku.png' };
+        repo.getCampaignMedia.mockResolvedValue([{ ...media, type: 'video' }, sku]);
+        jest.mocked(service.generateCaptionWithAI).mockRestore();
+        fetchMock.mockResolvedValueOnce(new Response(Buffer.from(imageData, 'base64'), {
+          headers: { 'content-type': 'image/png' },
+        })).mockResolvedValueOnce(completion(brief))
+          .mockResolvedValueOnce(image())
+          .mockResolvedValueOnce(passed())
+          .mockResolvedValueOnce(completion({ title: 'Studio title', content: 'Studio caption' }));
+
+        await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+
+        expect(repo.getCampaign).toHaveBeenCalledWith('org', 'source');
+        expect(repo.getCampaignMedia.mock.calls).toEqual([['source']]);
+        expect(fetchMock.mock.calls[0][0]).toBe(sku.url);
+        expect(jsonRequest(1)).toMatchObject({ model: 'gpt-6-sol' });
+        expect(JSON.parse(jsonRequest(1).messages[1].content)).toMatchObject({
+          mode: 'sku_lifestyle', skuName: sku.name, direction: studio.aiImagePrompt,
+        });
+        const [url, request] = fetchMock.mock.calls[2];
+        expect(url).toBe(`${fosta}/images/edits`);
+        expect(request?.body).toBeInstanceOf(FormData);
+        const form = request!.body as FormData;
+        expect(form.get('model')).toBe('gpt-image-2');
+        expect(form.get('size')).toBe('1024x1024');
+        expect(form.get('prompt')).toContain('Preserve the exact shirt print and color');
+        expect(await (form.get('image') as Blob).arrayBuffer()).toEqual(
+          Uint8Array.from(Buffer.from(imageData, 'base64')).buffer
+        );
+        expect(uploadSimple).toHaveBeenCalledWith(dataUrl);
+        const captionRequest = jsonRequest(4);
+        expect(captionRequest.model).toBe('gpt-6-luna');
+        expect(captionRequest.messages[1].content).toEqual([
+          { type: 'text', text: expect.stringContaining(brief.captionHint) },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ]);
+        expect(posts.createPost.mock.calls[0][1].posts[0].value[0]).toMatchObject({
+          content: 'Studio caption',
+          image: [{ name: brief.conceptTitle, path: uploadedUrl }],
+        });
+        expect(repo.createRun).toHaveBeenCalledWith('campaign', expect.objectContaining({ mediaUrl: uploadedUrl }));
+        expectNoQueueChanges();
+      }
+    );
+
+    it.each([
+      ['2026-12-03T02:00:00Z', 'concept_mockup'],
+      ['2026-12-06T02:00:00Z', 'poll_or_quote'],
+    ])('generates the %s Vietnam studio slot as %s', async (date, mode) => {
+      jest.setSystemTime(new Date(date));
+      fetchMock.mockResolvedValueOnce(completion(brief)).mockResolvedValueOnce(image()).mockResolvedValueOnce(passed());
+
+      await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+
+      expect(JSON.parse(jsonRequest(0).messages[1].content)).toMatchObject({ mode });
+      expect(fetchMock.mock.calls[1][0]).toBe(`${fosta}/images/generations`);
+      expect(jsonRequest(1)).toEqual({
+        model: 'gpt-image-2', size: '1024x1024', prompt: expect.stringContaining(brief.imagePrompt),
+      });
+      expect(repo.getCampaignMedia).not.toHaveBeenCalled();
+      expectNoQueueChanges();
+    });
+
+    it('retries one QA rejection and records the failed cron run when the retry is rejected', async () => {
+      repo.getDueCampaigns.mockResolvedValue([studio]);
+      const rejected = () => completion({ pass: false, reason: 'Correct the misspelled text' });
+      fetchMock.mockResolvedValueOnce(completion(brief))
+        .mockResolvedValueOnce(image()).mockResolvedValueOnce(rejected())
+        .mockResolvedValueOnce(image()).mockResolvedValueOnce(rejected());
+
+      await expect(service.tickCron()).resolves.toMatchObject({
+        results: [{ status: 'ERROR', error: expect.stringContaining('Vision QA rejected the retry') }],
+      });
+      expect(fetchMock.mock.calls.filter(([url]) => url === `${fosta}/images/generations`)).toHaveLength(2);
+      expect(jsonRequest(3).prompt).toContain('Correct the misspelled text');
+      expect(uploadSimple).not.toHaveBeenCalled();
+      expect(posts.createPost).not.toHaveBeenCalled();
+      expect(repo.unlockCampaign).toHaveBeenCalledWith('campaign', nextRun, 3, false);
+      expect(repo.createRun).toHaveBeenCalledWith('campaign', {
+        status: 'failed', errorMessage: expect.stringContaining('Vision QA rejected the retry'),
+      });
+    });
+
+    it('continues when Vision does not return a QA decision', async () => {
+      fetchMock.mockResolvedValueOnce(completion(brief))
+        .mockResolvedValueOnce(image()).mockResolvedValueOnce(completion('Unavailable'));
+
+      await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+      expect(Logger.prototype.warn).toHaveBeenCalledWith(expect.stringContaining('no usable decision'));
+      expect(uploadSimple).toHaveBeenCalledWith(dataUrl);
+      expect(posts.createPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to a concept when the source has no images and downloads a URL-only result', async () => {
+      jest.setSystemTime(new Date('2026-12-01T02:00:00Z'));
+      repo.getCampaign.mockResolvedValueOnce(studio).mockResolvedValueOnce({ id: 'source' });
+      repo.getCampaignMedia.mockResolvedValue([media]);
+      const resultUrl = 'https://example.com/result.png';
+      fetchMock.mockResolvedValueOnce(completion(brief))
+        .mockResolvedValueOnce(Response.json({ data: [{ url: resultUrl }] }))
+        .mockResolvedValueOnce(new Response(Buffer.from(imageData, 'base64'), {
+          headers: { 'content-type': 'image/png' },
+        }))
+        .mockResolvedValueOnce(passed());
+
+      await expect(service.runCampaign('campaign', 'org')).resolves.toMatchObject({ success: true });
+
+      expect(JSON.parse(jsonRequest(0).messages[1].content).mode).toBe('concept_mockup');
+      expect(fetchMock.mock.calls[1][0]).toBe(`${fosta}/images/generations`);
+      expect(fetchMock.mock.calls[2][0]).toBe(resultUrl);
+      expect(uploadSimple).toHaveBeenCalledWith(dataUrl);
+      expectNoQueueChanges();
+    });
+
+    it('preserves studio fields in campaign writes', async () => {
+      const { mediaSource, aiImagePrompt, sourceCampaignId } = studio;
+      const fields = { mediaSource, aiImagePrompt, sourceCampaignId };
+
+      await service.createCampaign('org', { name: studio.name, ...fields });
+      await service.updateCampaign('org', 'campaign', fields);
+
+      expect(repo.createCampaign).toHaveBeenCalledWith('org', expect.objectContaining(fields));
+      expect(repo.updateCampaign).toHaveBeenCalledWith('org', 'campaign', fields);
     });
   });
 

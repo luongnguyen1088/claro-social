@@ -86,27 +86,35 @@ services:
       - xpack.security.enabled=false
     volumes:
       - temporal-es-data:/usr/share/elasticsearch/data
+  temporal-postgresql:
+    image: postgres:16
+    restart: always
+    environment:
+      POSTGRES_PASSWORD: ${TEMPORAL_PASSWORD}
+      POSTGRES_USER: ${TEMPORAL_USER}
+    volumes:
+      - temporal-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${TEMPORAL_USER}
+      interval: 10s
+      timeout: 5s
+      retries: 5
   temporal:
     image: temporalio/auto-setup:1.28.1
     restart: always
     depends_on:
+      temporal-postgresql:
+        condition: service_healthy
       temporal-elasticsearch:
         condition: service_started
     environment:
       - DB=postgres12
-      - DB_PORT=${TEMPORAL_DB_PORT:-5433}
+      - DB_PORT=5432
       - POSTGRES_USER=${TEMPORAL_USER}
       - POSTGRES_PWD=${TEMPORAL_PASSWORD}
-      - POSTGRES_SEEDS=${TEMPORAL_DB_HOST:-db.claro.vn}
-      - DBNAME=${TEMPORAL_DBNAME:-postiz_temporal}
-      - VISIBILITY_DBNAME=${TEMPORAL_VISIBILITY_DBNAME:-postiz_temporal_visibility}
-      - SKIP_DB_CREATE=true
-      - POSTGRES_TLS_ENABLED=true
-      - POSTGRES_TLS_DISABLE_HOST_VERIFICATION=true
-      - SQL_TLS_ENABLED=true
-      - SQL_HOST_VERIFICATION=false
-      - SQL_MAX_CONNS=${TEMPORAL_SQL_MAX_CONNS:-10}
-      - SQL_MAX_IDLE_CONNS=${TEMPORAL_SQL_MAX_IDLE_CONNS:-5}
+      - POSTGRES_SEEDS=temporal-postgresql
       - ENABLE_ES=true
       - ES_SEEDS=temporal-elasticsearch
       - ES_VERSION=v7
@@ -118,12 +126,13 @@ services:
       interval: 15s
       timeout: 10s
       retries: 30
-      start_period: 180s
+      start_period: 120s
 volumes:
   postiz-redis-data: null
   postiz-config: null
   postiz-uploads: null
   temporal-es-data: null
+  temporal-pg-data: null
 networks:
   dokploy-network:
     external: true

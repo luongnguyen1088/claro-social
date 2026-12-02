@@ -36,6 +36,7 @@ export const CalendarContext = createContext({
   endDate: newDayjs().endOf('isoWeek').format('YYYY-MM-DD'),
   customer: null as string | null,
   loading: true,
+  loadError: false,
   sets: [] as { name: string; id: string; content: string[] }[],
   signature: undefined as any,
   comments: [] as Array<{
@@ -230,6 +231,15 @@ export const CalendarWeekProvider: FC<{
     }).toString();
   }, [filters]);
 
+  const loadJson = useCallback(
+    async (path: string) => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error(`Could not load ${path}`);
+      return response.json();
+    },
+    [fetch]
+  );
+
   // Calendar view data fetcher
   const loadData = useCallback(async () => {
     const modifiedParams = new URLSearchParams({
@@ -239,9 +249,9 @@ export const CalendarWeekProvider: FC<{
       endDate: newDayjs(filters.endDate).endOf('day').utc().format(),
     }).toString();
 
-    const data = await (await fetch(`/posts?${modifiedParams}`)).json();
+    const data = await loadJson(`/posts?${modifiedParams}`);
     return expandPosts(data);
-  }, [filters, params]);
+  }, [filters, loadJson]);
 
   // List view data fetcher
   const listParams = useMemo(() => {
@@ -255,13 +265,13 @@ export const CalendarWeekProvider: FC<{
   }, [listPage, filters.customer, listState, selectedChannels]);
 
   const loadListData = useCallback(async () => {
-    const response = await fetch(`/posts/list?${listParams}`);
-    return expandPostsList(await response.json());
-  }, [listParams]);
+    return expandPostsList(await loadJson(`/posts/list?${listParams}`));
+  }, [listParams, loadJson]);
 
   // SWR for calendar view
   const {
     data: calendarData,
+    error: calendarError,
     isLoading: calendarIsLoading,
     mutate: mutateCalendar,
   } = useSWR(
@@ -278,6 +288,7 @@ export const CalendarWeekProvider: FC<{
   // SWR for list view
   const {
     data: listData,
+    error: listError,
     isLoading: listIsLoading,
     mutate: mutateList,
   } = useSWR(
@@ -291,15 +302,7 @@ export const CalendarWeekProvider: FC<{
     }
   );
 
-  const defaultSign = useCallback(async () => {
-    return await (await fetch('/signatures/default')).json();
-  }, []);
-
-  const setList = useCallback(async () => {
-    return (await fetch('/sets')).json();
-  }, []);
-
-  const { data: sets, mutate } = useSWR('sets', setList, {
+  const { data: sets } = useSWR('/sets', loadJson, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
@@ -307,7 +310,7 @@ export const CalendarWeekProvider: FC<{
     refreshWhenHidden: false,
     refreshWhenOffline: false,
   });
-  const { data: sign } = useSWR('default-sign', defaultSign, {
+  const { data: sign } = useSWR('/signatures/default', loadJson, {
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
@@ -390,6 +393,10 @@ export const CalendarWeekProvider: FC<{
 
   // Determine loading state based on current view
   const loading = filters.display === 'list' ? listIsLoading : calendarIsLoading;
+  const loadError =
+    filters.display === 'list'
+      ? !!listError && !listData
+      : !!calendarError && !calendarData;
 
   // one clock for every calendar cell, instead of a timer per cell
   const currentHour = useNow('hour');
@@ -413,6 +420,7 @@ export const CalendarWeekProvider: FC<{
         posts: calendarIsLoading ? [] : filterByChannels(internalData),
         postDates,
         loading,
+        loadError,
         integrations,
         setFilters: setFiltersWrapper,
         changeDate,

@@ -820,8 +820,29 @@ export const ListView = () => {
 };
 
 export const Calendar = () => {
-  const { display, loading, integrations, posts, listPosts } = useCalendar();
+  const {
+    display,
+    loading,
+    loadError,
+    reloadCalendarView,
+    integrations,
+    posts,
+    listPosts,
+  } = useCalendar();
   const t = useT();
+  if (loadError) {
+    return (
+      <div
+        role="alert"
+        className="grid flex-1 place-content-center gap-2 p-6 text-center"
+      >
+        <p>{t('could_not_load_posts', 'Could not load your posts.')}</p>
+        <button type="button" onClick={reloadCalendarView}>
+          {t('try_again', 'Try again')}
+        </button>
+      </div>
+    );
+  }
   if (
     !integrations.length &&
     !(display === 'list' ? listPosts : posts).length

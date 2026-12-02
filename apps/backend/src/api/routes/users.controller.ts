@@ -15,6 +15,7 @@ import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/s
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { Response, Request } from 'express';
+import type { AuthenticatedRequest } from '@gitroom/backend/services/auth/auth.middleware';
 import { AuthService } from '@gitroom/backend/services/auth/auth.service';
 import { AuthService as AuthChecker } from '@gitroom/helpers/auth/auth.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
@@ -289,15 +290,21 @@ export class UsersController {
   }
 
   @Get('/organizations')
-  async getOrgs(@GetUserFromRequest() user: User) {
-    return (await this._orgService.getOrgsByUserId(user.id))
-      .filter((f) => !f.users[0].disabled)
-      .map((p) => ({
-        id: p.id,
-        name: p.name,
-        users: p.users,
-        subscription: p.subscription,
-      }));
+  async getOrgs(
+    @GetUserFromRequest() user: User,
+    @Req() req: AuthenticatedRequest
+  ) {
+    const organizations =
+      req.userOrganizations ??
+      (await this._orgService.getOrgsByUserId(user.id)).filter(
+        (org) => !org.users[0].disabled
+      );
+    return organizations.map(({ id, name, users, subscription }) => ({
+      id,
+      name,
+      users,
+      subscription,
+    }));
   }
 
   @Post('/change-org')

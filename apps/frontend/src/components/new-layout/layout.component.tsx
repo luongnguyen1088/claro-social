@@ -27,7 +27,7 @@ import { NewSubscription } from '@gitroom/frontend/components/layout/new.subscri
 import { Support } from '@gitroom/frontend/components/layout/support';
 import { ContinueProvider } from '@gitroom/frontend/components/layout/continue.provider';
 import { ContextWrapper } from '@gitroom/frontend/components/layout/user.context';
-import { CopilotKit } from '@copilotkit/react-core';
+import { OptionalCopilot } from '@gitroom/frontend/components/copilot/optional.copilot';
 import { MantineWrapper } from '@gitroom/react/helpers/mantine.wrapper';
 import { Impersonate } from '@gitroom/frontend/components/layout/impersonate';
 import { AnnouncementBanner } from '@gitroom/frontend/components/layout/announcement.banner';
@@ -52,7 +52,7 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   const t = useT();
   const fetch = useFetch();
 
-  const { backendUrl, billingEnabled, isGeneral } = useVariables();
+  const { billingEnabled, isGeneral } = useVariables();
 
   // Feedback icon component attaches Sentry feedback to a top-bar icon when DSN is present
   const searchParams = useSearchParams();
@@ -61,10 +61,15 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     setMenuOpen(false);
   }, [pathname]);
-  const load = useCallback(async (path: string) => {
-    return await (await fetch(path)).json();
-  }, []);
-  const { data: user, mutate } = useSWR('/user/self', load, {
+  const load = useCallback(
+    async (path: string) => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error('Could not load the signed-in user');
+      return response.json();
+    },
+    [fetch]
+  );
+  const { data: user, error, mutate } = useSWR('/user/self', load, {
     // set before anything renders a date in the user's timezone
     onSuccess: (data) => setUserTimezone(data?.timezoneName),
     revalidateOnFocus: false,
@@ -80,16 +85,23 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
     );
   }, [user]);
 
-  if (!user) return null;
+  if (!user) {
+    return error ? (
+      <div
+        role="alert"
+        className="grid min-h-screen place-content-center gap-2 text-center"
+      >
+        <p>{t('could_not_load_account', 'Could not load your account.')}</p>
+        <button type="button" onClick={() => void mutate()}>
+          {t('try_again', 'Try again')}
+        </button>
+      </div>
+    ) : null;
+  }
 
   return (
     <ContextWrapper user={user}>
-      <CopilotKit
-        credentials="include"
-        runtimeUrl={backendUrl + '/copilot/chat'}
-        useSingleEndpoint={true}
-        showDevConsole={false}
-      >
+      <OptionalCopilot>
         <MantineWrapper>
           <ToolTip />
           <Toaster />
@@ -226,7 +238,7 @@ export const LayoutComponent = ({ children }: { children: ReactNode }) => {
             </div>
           </CheckPayment>
         </MantineWrapper>
-      </CopilotKit>
+      </OptionalCopilot>
     </ContextWrapper>
   );
 };

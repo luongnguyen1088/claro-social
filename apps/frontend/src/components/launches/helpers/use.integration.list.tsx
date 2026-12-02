@@ -7,9 +7,14 @@ import useSWR from 'swr';
 export const useIntegrationList = () => {
   const fetch = useFetch();
 
-  const load = useCallback(async (path: string) => {
-    return (await (await fetch(path)).json()).integrations;
-  }, []);
+  const load = useCallback(
+    async (path: string) => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error('Could not load integrations');
+      return (await response.json()).integrations;
+    },
+    [fetch]
+  );
 
   return useSWR('/integrations/list', load, {
     revalidateOnFocus: false,

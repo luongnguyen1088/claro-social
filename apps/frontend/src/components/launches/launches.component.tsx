@@ -471,7 +471,7 @@ export const LaunchesComponent = () => {
   const [collapseMenu, setCollapseMenu] = useCookie('collapseMenu', '0');
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [mode] = useCookie('mode', 'light');
-  const { isLoading, data: integrations, mutate } = useIntegrationList();
+  const { isLoading, data: integrations, error, mutate } = useIntegrationList();
 
   const totalNonDisabledChannels = useMemo(() => {
     return (
@@ -616,21 +616,26 @@ export const LaunchesComponent = () => {
       window.close();
     }
   }, []);
-  if (isLoading || reload) {
-    return (
-      <div className="bg-newBgColorInner p-[20px] flex flex-1 flex-col gap-[15px] transition-all items-center justify-center">
-        <LoadingComponent />
-      </div>
-    );
-  }
-
-  // @ts-ignore
-  return (
+  const content = isLoading || reload ? (
+    <div className="bg-newBgColorInner p-[20px] flex flex-1 flex-col gap-[15px] transition-all items-center justify-center">
+      <LoadingComponent />
+    </div>
+  ) : error && !integrations.length ? (
+    <div
+      role="alert"
+      className="flex flex-1 flex-col items-center justify-center gap-2"
+    >
+      <p>{t('could_not_load_channels', 'Could not load your channels.')}</p>
+      <button type="button" onClick={() => void mutate()}>
+        {t('try_again', 'Try again')}
+      </button>
+    </div>
+  ) : (
     <DNDProvider>
       <Onboarding />
       <ChannelsAfterPayment integrations={integrations} />
       <HubspotInstalled />
-      <CalendarWeekProvider integrations={sortedIntegrations}>
+      <>
         {channelsOpen && (
           <div
             className="hidden mobile:block fixed inset-0 bg-newBackdrop opacity-60 z-[149]"
@@ -809,7 +814,14 @@ export const LaunchesComponent = () => {
             </div>
           </Filters>
         </div>
-      </CalendarWeekProvider>
+      </>
     </DNDProvider>
+  );
+
+  // Mount the provider during the channel-loading state so its requests start alongside channels.
+  return (
+    <CalendarWeekProvider integrations={sortedIntegrations}>
+      {content}
+    </CalendarWeekProvider>
   );
 };

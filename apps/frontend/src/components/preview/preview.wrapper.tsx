@@ -6,16 +6,20 @@ import { ReactNode, useCallback } from 'react';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Toaster } from '@gitroom/react/toaster/toaster';
 import { MantineWrapper } from '@gitroom/react/helpers/mantine.wrapper';
-import { useVariables } from '@gitroom/react/helpers/variable.context';
-import { CopilotKit } from '@copilotkit/react-core';
+import { OptionalCopilot } from '@gitroom/frontend/components/copilot/optional.copilot';
 import { ToolTip } from '@gitroom/frontend/components/layout/top.tip';
 export const PreviewWrapper = ({ children }: { children: ReactNode }) => {
   const fetch = useFetch();
-  const { backendUrl } = useVariables();
-  const load = useCallback(async (path: string) => {
-    return await (await fetch(path)).json();
-  }, []);
+  const load = useCallback(
+    async (path: string) => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error('Could not load the preview user');
+      return response.json();
+    },
+    [fetch]
+  );
   const { data: user } = useSWR('/user/self', load, {
+    shouldRetryOnError: false,
     revalidateOnFocus: false,
     revalidateOnReconnect: false,
     revalidateIfStale: false,
@@ -24,18 +28,13 @@ export const PreviewWrapper = ({ children }: { children: ReactNode }) => {
   });
   return (
     <ContextWrapper user={user}>
-      <CopilotKit
-        credentials="include"
-        runtimeUrl={backendUrl + '/copilot/chat'}
-        useSingleEndpoint={true}
-        showDevConsole={false}
-      >
+      <OptionalCopilot>
         <MantineWrapper>
           <Toaster />
           <ToolTip />
           {children}
         </MantineWrapper>
-      </CopilotKit>
+      </OptionalCopilot>
     </ContextWrapper>
   );
 };

@@ -478,6 +478,14 @@ export class IntegrationService {
       return [];
     }
 
+    const cacheKey = `integration:${org.id}:${integration}:${days}`;
+    if (!forceRefresh) {
+      const cachedAnalytics = await ioRedis.get(cacheKey);
+      if (cachedAnalytics) {
+        return JSON.parse(cachedAnalytics);
+      }
+    }
+
     const integrationProvider = this._integrationManager.getSocialIntegration(
       getIntegration.providerIdentifier
     );
@@ -507,13 +515,6 @@ export class IntegrationService {
       }
     }
 
-    const getIntegrationData = await ioRedis.get(
-      `integration:${org.id}:${integration}:${days}`
-    );
-    if (getIntegrationData) {
-      return JSON.parse(getIntegrationData);
-    }
-
     if (integrationProvider.analytics) {
       try {
         const loadAnalytics = await integrationProvider.analytics(
@@ -522,16 +523,16 @@ export class IntegrationService {
           days
         );
         await ioRedis.set(
-          `integration:${org.id}:${integration}:${days}`,
+          cacheKey,
           JSON.stringify(loadAnalytics),
           'EX',
           !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
             ? 1
-            : 3600
+            : 900
         );
         return loadAnalytics;
       } catch (e) {
-        if (e instanceof RefreshToken) {
+        if (e instanceof RefreshToken && !forceRefresh) {
           return this.checkAnalytics(org, integration, date, true);
         }
       }

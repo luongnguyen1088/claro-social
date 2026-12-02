@@ -5,6 +5,7 @@ import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { MenuItem } from '@gitroom/frontend/components/new-layout/menu-item';
+import { copilotEnabled } from '@gitroom/frontend/components/copilot/copilot.enabled';
 
 interface MenuItemInterface {
   name: string;
@@ -103,6 +104,7 @@ export const useMenuItem = () => {
         </svg>
       ),
       path: '/agents',
+      hide: !copilotEnabled,
     },
     {
       name: t('analytics', 'Analytics'),

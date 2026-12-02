@@ -6,8 +6,11 @@ import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/o
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
 import { getCookieUrlFromDomain } from '@gitroom/helpers/subdomain/subdomain.management';
 import { HttpForbiddenException } from '@gitroom/nestjs-libraries/services/exception.filter';
-import { MastraService } from '@gitroom/nestjs-libraries/chat/mastra.service';
 import { setSentryUserContext } from '@gitroom/nestjs-libraries/sentry/initialize.sentry';
+
+export type AuthenticatedRequest = Request & {
+  userOrganizations?: Awaited<ReturnType<OrganizationService['getOrgsByUserId']>>;
+};
 
 export const removeAuth = (res: Response) => {
   res.cookie('auth', '', {
@@ -31,7 +34,7 @@ export class AuthMiddleware implements NestMiddleware {
     private _organizationService: OrganizationService,
     private _userService: UsersService
   ) {}
-  async use(req: Request, res: Response, next: NextFunction) {
+  async use(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     const auth = req.headers.auth || req.cookies.auth;
     if (!auth) {
       throw new HttpForbiddenException();
@@ -101,7 +104,7 @@ export class AuthMiddleware implements NestMiddleware {
         organization.find((org) => org.subscription) ||
         organization[0];
 
-      if (!organization) {
+      if (!setOrg) {
         throw new HttpForbiddenException();
       }
 
@@ -116,6 +119,7 @@ export class AuthMiddleware implements NestMiddleware {
       // eslint-disable-next-line @typescript-eslint/ban-ts-comment
       // @ts-expect-error
       req.org = setOrg;
+      req.userOrganizations = organization;
 
       setSentryUserContext({
         userId: user.id,

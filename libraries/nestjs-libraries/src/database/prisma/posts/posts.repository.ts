@@ -12,14 +12,12 @@ import { GetPostsListDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
-import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import utc from 'dayjs/plugin/utc';
 import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@gitroom/nestjs-libraries/dtos/posts/create.tag.dto';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
-dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
 @Injectable()
@@ -153,35 +151,21 @@ export class PostsRepository {
   }
 
   async getPosts(orgId: string, query: GetPostsDto) {
-    // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
     const endDate = dayjs.utc(query.endDate).toDate();
+    const startTime = startDate.getTime();
+    const endTime = endDate.getTime();
+    if (!query.startDate || !query.endDate || !(startTime <= endTime)) {
+      return [];
+    }
 
     const list = await this._post.model.post.findMany({
       where: {
-        AND: [
-          {
-            OR: [
-              {
-                organizationId: orgId,
-              },
-            ],
-          },
-          {
-            OR: [
-              {
-                publishDate: {
-                  gte: startDate,
-                  lte: endDate,
-                },
-              },
-              {
-                intervalInDays: {
-                  not: null,
-                },
-              },
-            ],
-          },
+        organizationId: orgId,
+        publishDate: { lte: endDate },
+        OR: [
+          { publishDate: { gte: startDate } },
+          { intervalInDays: { gt: 0 } },
         ],
         integration: {
           deletedAt: null,
@@ -224,29 +208,34 @@ export class PostsRepository {
       },
     });
 
-    return list
-      .map((post) => ({ ...post, error: this.curatedError(post.error) }))
-      .reduce((all, post) => {
-      if (!post.intervalInDays) {
-        return [...all, post];
+    return list.flatMap((post) => {
+      const result = { ...post, error: this.curatedError(post.error) };
+      const interval = post.intervalInDays;
+      if (!interval || interval < 0) {
+        return [result];
       }
 
-      const addMorePosts = [];
-      let startingDate = dayjs.utc(post.publishDate);
-      while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
-        if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
-          addMorePosts.push({
-            ...post,
-            publishDate: startingDate.toDate(),
-            actualDate: post.publishDate,
-          });
-        }
-
-        startingDate = startingDate.add(post.intervalInDays, 'days');
+      const occurrences = [];
+      const intervalMs = interval * 86_400_000; // Recurrence is based on UTC days
+      const publishedAt = post.publishDate.getTime();
+      const firstIndex = Math.max(
+        0,
+        Math.ceil((startTime - publishedAt) / intervalMs)
+      );
+      for (
+        let time = publishedAt + firstIndex * intervalMs;
+        time <= endTime;
+        time += intervalMs
+      ) {
+        occurrences.push({
+          ...result,
+          publishDate: new Date(time),
+          actualDate: post.publishDate,
+        });
       }
 
-      return [...all, ...addMorePosts];
-    }, [] as any[]);
+      return occurrences;
+    });
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto) {

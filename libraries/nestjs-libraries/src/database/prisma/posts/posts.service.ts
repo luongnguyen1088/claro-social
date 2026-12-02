@@ -323,6 +323,16 @@ export class PostsService {
       return { missing: true };
     }
 
+    const cachePrefix = `post-analytics:${orgId}:${post.id}:${date}`;
+    if (!forceRefresh) {
+      const cachedAnalytics = await ioRedis.get(
+        `${cachePrefix}:${post.releaseId}`
+      );
+      if (cachedAnalytics) {
+        return JSON.parse(cachedAnalytics);
+      }
+    }
+
     const integrationProvider = this._integrationManager.getSocialIntegration(
       post.integration.providerIdentifier
     );
@@ -358,15 +368,8 @@ export class PostsService {
       }
     }
 
-    // const getIntegrationData = await ioRedis.get(
-    //   `integration:${orgId}:${post.id}:${date}`
-    // );
-    // if (getIntegrationData) {
-    //   return JSON.parse(getIntegrationData);
-    // }
-
     try {
-      const { releaseId } = await this.resolveRelease(orgId, post);
+      const { releaseId, pending } = await this.resolveRelease(orgId, post);
 
       const loadAnalytics = await integrationProvider.postAnalytics(
         getIntegration.internalId,
@@ -374,14 +377,16 @@ export class PostsService {
         releaseId,
         date
       );
-      await ioRedis.set(
-        `integration:${orgId}:${post.id}:${date}`,
-        JSON.stringify(loadAnalytics),
-        'EX',
-        !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
-          ? 1
-          : 3600
-      );
+      if (!pending) {
+        await ioRedis.set(
+          `${cachePrefix}:${releaseId}`,
+          JSON.stringify(loadAnalytics),
+          'EX',
+          !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
+            ? 1
+            : 900
+        );
+      }
       return loadAnalytics;
     } catch (e) {
       // Retry once with a refreshed token
@@ -493,7 +498,7 @@ export class PostsService {
 
   async getPostsMinified(orgId: string, query: GetPostsDto) {
     return minifyPosts({
-      posts: await this._postRepository.getPosts(orgId, query),
+      posts: await this.getPosts(orgId, query),
     });
   }
 

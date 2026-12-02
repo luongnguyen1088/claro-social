@@ -1,12 +1,11 @@
 'use client';
 
-import useSWR from 'swr';
-import { useCallback, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { capitalize, orderBy } from 'lodash';
 import clsx from 'clsx';
 import ImageWithFallback from '@gitroom/react/helpers/image.with.fallback';
 import SafeImage from '@gitroom/react/helpers/safe.image';
-import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
+import { useIntegrationList } from '@gitroom/frontend/components/launches/helpers/use.integration.list';
 import { RenderAnalytics } from '@gitroom/frontend/components/platform-analytics/render.analytics';
 import { BestTimeHeatmap } from '@gitroom/frontend/components/platform-analytics/best.time.heatmap';
 import { Select } from '@gitroom/react/form/select';
@@ -32,7 +31,6 @@ const allowedIntegrations = [
   'x',
 ];
 export const PlatformAnalytics = () => {
-  const fetch = useFetch();
   const t = useT();
   const router = useRouter();
   const { disableXAnalytics } = useVariables();
@@ -42,35 +40,20 @@ export const PlatformAnalytics = () => {
   const [refresh, setRefresh] = useState(false);
   const [collapseMenu, setCollapseMenu] = useCookie('collapseMenu', '0');
   const toaster = useToaster();
-  const load = useCallback(async () => {
-    const int = (
-      await (await fetch('/integrations/list')).json()
-    ).integrations.filter((f: any) => {
-      if (f.identifier === 'x' && disableXAnalytics) {
-        return false;
-      }
-      return true;
-    });
-    return int.filter((f: any) => allowedIntegrations.includes(f.identifier));
-  }, []);
-  const { data, isLoading } = useSWR('analytics-list', load, {
-    revalidateOnFocus: false,
-    revalidateOnReconnect: false,
-    revalidateIfStale: false,
-    revalidateOnMount: true,
-    refreshWhenHidden: false,
-    refreshWhenOffline: false,
-    fallbackData: [],
-  });
+  const { data, isLoading, error, mutate } = useIntegrationList();
   const sortedIntegrations = useMemo(() => {
     return orderBy(
-      data,
+      data.filter(
+        (integration: any) =>
+          allowedIntegrations.includes(integration.identifier) &&
+          !(disableXAnalytics && integration.identifier === 'x')
+      ),
       ['type', 'disabled', 'identifier'],
       ['desc', 'asc', 'asc']
     );
-  }, [data]);
+  }, [data, disableXAnalytics]);
   const currentIntegration = useMemo(() => {
-    return sortedIntegrations[current];
+    return sortedIntegrations[current] ?? sortedIntegrations[0];
   }, [current, sortedIntegrations]);
   const options = useMemo(() => {
     if (!currentIntegration) {
@@ -143,6 +126,18 @@ export const PlatformAnalytics = () => {
     return (
       <div className="bg-newBgColorInner p-[20px] flex flex-1 flex-col gap-[15px] transition-all items-center justify-center">
         <LoadingComponent />
+      </div>
+    );
+  }
+
+  if (error && !data.length) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-1 flex-col items-center justify-center gap-2"
+      >
+        <p>{t('could_not_load_channels', 'Could not load your channels.')}</p>
+        <Button onClick={() => void mutate()}>{t('try_again', 'Try again')}</Button>
       </div>
     );
   }

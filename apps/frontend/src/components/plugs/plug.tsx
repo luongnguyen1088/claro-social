@@ -18,7 +18,7 @@ import {
   useFormContext,
 } from 'react-hook-form';
 import { Input } from '@gitroom/react/form/input';
-import { CopilotTextarea } from '@copilotkit/react-textarea';
+import { OptionalCopilotTextarea } from '@gitroom/frontend/components/copilot/optional.copilot';
 import clsx from 'clsx';
 import { string, object } from 'yup';
 import { yupResolver } from '@hookform/resolvers/yup';
@@ -42,7 +42,7 @@ export const TextArea: FC<{
   return (
     <>
       <textarea className="hidden" {...all}></textarea>
-      <CopilotTextarea
+      <OptionalCopilotTextarea
         disableBranding={true}
         placeholder={props.placeHolder}
         value={value}

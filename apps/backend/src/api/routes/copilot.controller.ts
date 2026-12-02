@@ -29,6 +29,10 @@ export type ChannelsContext = {
   ui: string;
 };
 
+const disabledResponse = {
+  error: 'Copilot disabled: OPENAI_API_KEY is not configured',
+};
+
 // the copilot runtime writes its own CORS headers on the response, keep them aligned with main.ts
 const copilotCors = () => ({
   origin: [
@@ -47,12 +51,8 @@ export class CopilotController {
   ) {}
   @Post('/chat')
   chatAgent(@Req() req: Request, @Res() res: Response) {
-    if (
-      process.env.OPENAI_API_KEY === undefined ||
-      process.env.OPENAI_API_KEY === ''
-    ) {
-      Logger.warn('OpenAI API key not set, chat functionality will not work');
-      return;
+    if (!process.env.OPENAI_API_KEY?.trim()) {
+      return res.status(503).json(disabledResponse);
     }
 
     const copilotRuntimeHandler = copilotRuntimeNodeHttpEndpoint({
@@ -74,12 +74,8 @@ export class CopilotController {
     @Res() res: Response,
     @GetOrgFromRequest() organization: Organization
   ) {
-    if (
-      process.env.OPENAI_API_KEY === undefined ||
-      process.env.OPENAI_API_KEY === ''
-    ) {
-      Logger.warn('OpenAI API key not set, chat functionality will not work');
-      return;
+    if (!process.env.OPENAI_API_KEY?.trim()) {
+      return res.status(503).json(disabledResponse);
     }
     const mastra = await this._mastraService.mastra();
     const requestContext = new RequestContext<ChannelsContext>();

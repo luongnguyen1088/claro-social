@@ -62,9 +62,15 @@ jobs:
 
       - name: Trigger Dokploy Redeploy
         if: success()
+        env:
+          DOKPLOY_WEBHOOK_URL: ${{ secrets.DOKPLOY_WEBHOOK_URL }}
         run: |
+          if [ -z "$DOKPLOY_WEBHOOK_URL" ]; then
+            echo "DOKPLOY_WEBHOOK_URL secret is not set; skipping webhook trigger (image pushed to GHCR)."
+            exit 0
+          fi
           echo "Triggering Dokploy redeploy via Webhook..."
-          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "https://do2.claro.vn/api/deploy/compose/X-bpFKlFftcIOYuYDmOKl" \
+          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST "$DOKPLOY_WEBHOOK_URL" \
             -H "Content-Type: application/json" \
             -H "x-github-event: push" \
             -d '{"ref":"refs/heads/main"}')

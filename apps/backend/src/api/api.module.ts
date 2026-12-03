@@ -1,3 +1,4 @@
+import { PostsReconcilerService } from '@gitroom/backend/services/posts/posts.reconciler.service';
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
 import { AuthController } from '@gitroom/backend/api/routes/auth.controller';
@@ -134,6 +135,7 @@ const authenticatedController = [
     WalletProvider,
     OauthProvider,
     CampaignsSchedulerService,
+    PostsReconcilerService,
   ],
   get exports() {
     return [...this.imports, ...this.providers];

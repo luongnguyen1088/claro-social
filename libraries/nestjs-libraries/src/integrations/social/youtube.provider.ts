@@ -471,6 +471,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         headers: { 'accept-encoding': 'identity' },
         dispatcher: getSsrfSafeDispatcher(),
       } as any);
+      if (head.status === 404) {
+        throw new BadBody(
+          this.identifier,
+          '{}',
+          '{}',
+          'The media file was not found at storage (HTTP 404). It may be missing after a server migration or have been deleted. Please upload the media again.'
+        );
+      }
       const length = head.headers.get('content-length');
       if (!length) {
         throw new BadBody(
@@ -512,7 +520,9 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           this.identifier,
           '{}',
           '{}',
-          'The media storage did not return the requested byte range, please try again'
+          response.status === 404
+            ? 'The media file was not found at storage (HTTP 404). It may be missing after a server migration or have been deleted. Please upload the media again.'
+            : `The media storage did not return the requested byte range (HTTP ${response.status}), please try again`
         );
       }
 

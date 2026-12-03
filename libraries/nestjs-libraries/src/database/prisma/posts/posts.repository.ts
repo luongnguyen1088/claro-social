@@ -31,6 +31,41 @@ export class PostsRepository {
     private _errors: PrismaRepository<'errors'>
   ) {}
 
+  // Keyset pagination avoids repeatedly inspecting only the earliest 200 live workflows.
+  getQueuedRootsForReconciliation(after?: { id: string; publishDate: Date }) {
+    return this._post.model.post.findMany({
+      where: {
+        state: 'QUEUE',
+        deletedAt: null,
+        parentPostId: null,
+        ...(after
+          ? {
+              OR: [
+                { publishDate: { gt: after.publishDate } },
+                { publishDate: after.publishDate, id: { gt: after.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
+      take: 200,
+      select: {
+        id: true,
+        organizationId: true,
+        publishDate: true,
+        integration: { select: { providerIdentifier: true } },
+      },
+    });
+  }
+
+  markMissedQueuedPost(id: string, publishDate: Date, error: string) {
+    return this._post.model.post.updateMany({
+      // Do not overwrite a concurrent publish, deletion, or reschedule.
+      where: { id, state: 'QUEUE', deletedAt: null, publishDate },
+      data: { state: 'ERROR', error },
+    });
+  }
+
   searchForMissingThreeHoursPosts() {
     return this._post.model.post.findMany({
       where: {

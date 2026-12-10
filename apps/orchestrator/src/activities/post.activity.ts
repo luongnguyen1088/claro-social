@@ -357,11 +357,11 @@ export class PostActivity {
     integration: Integration,
     posts: Post[],
     allowPending: boolean,
-    postNow = false
+    allowPublished = false
   ) {
     // The workflow payload is not authoritative: an older workflow or a
     // token-refresh retry may arrive after another publisher finished.
-    // Repeat-post children (postNow) legitimately run against a PUBLISHED root.
+    // Repeat-post children (allowPublished) legitimately run against a PUBLISHED root.
     const targetId = posts[0]?.id;
     const currentPost = targetId
       ? await this._postService.getPostById(targetId, integration.organizationId)
@@ -369,11 +369,11 @@ export class PostActivity {
     if (
       !currentPost ||
       currentPost.deletedAt ||
-      (!postNow &&
+      (!allowPublished &&
         (currentPost.state !== State.QUEUE ||
           currentPost.releaseId ||
           currentPost.releaseURL)) ||
-      (postNow &&
+      (allowPublished &&
         currentPost.state !== State.QUEUE &&
         currentPost.state !== State.PUBLISHED)
     ) {

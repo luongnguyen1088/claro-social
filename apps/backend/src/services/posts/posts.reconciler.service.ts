@@ -134,7 +134,7 @@ export class PostsReconcilerService
               );
               errored += result.count;
             } else {
-              await raw.workflow.start('postWorkflowV112', {
+              await raw.workflow.start('postWorkflowV113', {
                 ...postWorkflowOptions(
                   post.integration.providerIdentifier
                     .split('-')[0]

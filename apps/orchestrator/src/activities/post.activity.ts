@@ -118,7 +118,7 @@ export class PostActivity {
     for (const post of list) {
       await this._temporalService.client
         .getRawClient()
-        .workflow.signalWithStart('postWorkflowV112', {
+        .workflow.signalWithStart('postWorkflowV113', {
           workflowId: `post_${post.id}`,
           taskQueue: 'main',
           signal: 'poke',
@@ -258,8 +258,12 @@ export class PostActivity {
   }
 
   @ActivityMethod()
-  async postSocial(integration: Integration, posts: Post[]) {
-    return this.postSocialInternal(integration, posts, false);
+  async postSocial(
+    integration: Integration,
+    posts: Post[],
+    postNow = false
+  ) {
+    return this.postSocialInternal(integration, posts, false, postNow);
   }
 
   // Used by postWorkflowV106 and up: providers that implement `postPending`
@@ -267,8 +271,12 @@ export class PostActivity {
   // finalizePost. Older workflow versions keep calling `postSocial` and get
   // the old blocking behavior.
   @ActivityMethod()
-  async postSocialPending(integration: Integration, posts: Post[]) {
-    return this.postSocialInternal(integration, posts, true);
+  async postSocialPending(
+    integration: Integration,
+    posts: Post[],
+    postNow = false
+  ) {
+    return this.postSocialInternal(integration, posts, true, postNow);
   }
 
   // A Disconnect error means the platform will keep rejecting this channel no
@@ -331,7 +339,8 @@ export class PostActivity {
   private async postSocialInternal(
     integration: Integration,
     posts: Post[],
-    allowPending: boolean
+    allowPending: boolean,
+    postNow = false
   ) {
     // kept only for in-flight postWorkflowV108 runs, which set a
     // heartbeatTimeout on this activity - removing the sender would kill
@@ -339,7 +348,7 @@ export class PostActivity {
     // dropped once all V108 executions have drained
     return withHeartbeat(() =>
       this.handleDisconnect(integration, () =>
-        this.postSocialBody(integration, posts, allowPending)
+        this.postSocialBody(integration, posts, allowPending, postNow)
       )
     );
   }
@@ -347,8 +356,30 @@ export class PostActivity {
   private async postSocialBody(
     integration: Integration,
     posts: Post[],
-    allowPending: boolean
+    allowPending: boolean,
+    postNow = false
   ) {
+    // The workflow payload is not authoritative: an older workflow or a
+    // token-refresh retry may arrive after another publisher finished.
+    // Repeat-post children (postNow) legitimately run against a PUBLISHED root.
+    const targetId = posts[0]?.id;
+    const currentPost = targetId
+      ? await this._postService.getPostById(targetId, integration.organizationId)
+      : null;
+    if (
+      !currentPost ||
+      currentPost.deletedAt ||
+      (!postNow &&
+        (currentPost.state !== State.QUEUE ||
+          currentPost.releaseId ||
+          currentPost.releaseURL)) ||
+      (postNow &&
+        currentPost.state !== State.QUEUE &&
+        currentPost.state !== State.PUBLISHED)
+    ) {
+      return [];
+    }
+
     // Stage markers: whatever ran last is what a timed-out activity reports.
     // Providers that go through this.fetch overwrite these with the exact URL;
     // the ones on their own HTTP client (x, youtube, bluesky) are still

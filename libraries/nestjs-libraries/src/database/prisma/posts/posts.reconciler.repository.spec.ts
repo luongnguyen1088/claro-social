@@ -20,12 +20,27 @@ describe('PostsRepository reconciliation queries', () => {
     repository.getQueuedRootsForReconciliation();
     expect(post.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { state: 'QUEUE', deletedAt: null, parentPostId: null },
+        where: {
+          state: 'QUEUE',
+          deletedAt: null,
+          parentPostId: null,
+          releaseId: null,
+          releaseURL: null,
+        },
         orderBy: [{ publishDate: 'asc' }, { id: 'asc' }],
         take: 200,
       })
     );
   });
+  it('excludes posts that already have a provider release marker', () => {
+    repository.searchForMissingThreeHoursPosts();
+    expect(post.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ releaseId: null, releaseURL: null }),
+      })
+    );
+  });
+
   it('marks errors only if still QUEUE and not rescheduled or deleted', () => {
     const publishDate = new Date();
     repository.markMissedQueuedPost(

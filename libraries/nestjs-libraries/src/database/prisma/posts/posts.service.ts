@@ -970,7 +970,7 @@ export class PostsService {
     try {
       await this._temporalService.client
         .getRawClient()
-        ?.workflow.start('postWorkflowV112', {
+        ?.workflow.start('postWorkflowV113', {
           ...postWorkflowOptions(taskQueue, postId, orgId),
           workflowIdConflictPolicy: 'TERMINATE_EXISTING',
         });

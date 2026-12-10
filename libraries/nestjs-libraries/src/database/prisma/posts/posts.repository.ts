@@ -38,6 +38,8 @@ export class PostsRepository {
         state: 'QUEUE',
         deletedAt: null,
         parentPostId: null,
+        releaseId: null,
+        releaseURL: null,
         ...(after
           ? {
               OR: [
@@ -82,6 +84,8 @@ export class PostsRepository {
         state: 'QUEUE',
         deletedAt: null,
         parentPostId: null,
+        releaseId: null,
+        releaseURL: null,
       },
       select: {
         id: true,
@@ -483,9 +487,13 @@ export class PostsRepository {
   }
 
   updatePost(id: string, postId: string, releaseURL: string) {
-    return this._post.model.post.update({
+    return this._post.model.post.updateMany({
       where: {
         id,
+        state: 'QUEUE',
+        deletedAt: null,
+        releaseId: null,
+        releaseURL: null,
       },
       data: {
         state: 'PUBLISHED',
@@ -533,9 +541,13 @@ export class PostsRepository {
   }
 
   async changeState(id: string, state: State, err?: any, body?: any) {
-    const update = await this._post.model.post.update({
+    const result = await this._post.model.post.updateMany({
       where: {
         id,
+        deletedAt: null,
+        ...(state === 'ERROR'
+          ? { state: { notIn: ['PUBLISHED', 'DRAFT'] } }
+          : {}),
       },
       data: {
         state,
@@ -543,16 +555,16 @@ export class PostsRepository {
           ? { error: typeof err === 'string' ? err : JSON.stringify(err) }
           : {}),
       },
-      include: {
-        integration: {
-          select: {
-            providerIdentifier: true,
-          },
-        },
-      },
     });
 
-    if (state === 'ERROR' && err && body) {
+    if (!result.count) return result;
+
+    const update = await this._post.model.post.findUnique({
+      where: { id },
+      include: { integration: { select: { providerIdentifier: true } } },
+    });
+
+    if (state === 'ERROR' && err && body && update) {
       try {
         await this._errors.model.errors.create({
           data: {
@@ -708,6 +720,9 @@ export class PostsRepository {
           : {
               state:
                 state === 'draft' ? ('DRAFT' as const) : ('QUEUE' as const),
+              ...(type === 'update'
+                ? { releaseId: null, releaseURL: null }
+                : {}),
             }),
         image: JSON.stringify(value.image),
         settings: JSON.stringify(body.settings),

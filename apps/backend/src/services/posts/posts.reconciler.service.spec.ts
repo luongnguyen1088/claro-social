@@ -69,7 +69,7 @@ describe('PostsReconcilerService', () => {
   it('re-enqueues a missing future workflow with the normal payload', async () => {
     await service.reconcile();
     expect(workflow.start).toHaveBeenCalledWith(
-      'postWorkflowV112',
+      'postWorkflowV113',
       expect.objectContaining({
         workflowId: 'post_root',
         taskQueue: 'main',
